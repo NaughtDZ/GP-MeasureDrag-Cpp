@@ -111,11 +111,14 @@ static const COLORREF COL_NOTE_SEL = RGB(255, 200, 90);
 static const COLORREF COL_WAVE     = RGB(92, 168, 226);
 static const COLORREF COL_TRACKBG  = RGB(29, 31, 36);
 static const COLORREF COL_GRIDTXT  = RGB(150, 156, 170);
+static const COLORREF COL_GRID_DIM = RGB(40, 42, 49);
 static const COLORREF COL_HANDLE   = RGB(255, 220, 80);
 
-static const int RULER_H = 48;   // bar-number ruler strip
-static const int INFO_H  = 34;   // bottom info strip
-static const int HANDLE_H = 16;  // grab handle at the very top
+static const int HBAR_H   = 28;               // cursor-handle strip, ABOVE the ruler
+static const int RULER_H  = 48;               // bar-number ruler strip
+static const int INFO_H   = 34;               // bottom info strip
+static const int RULER_TOP = HBAR_H;
+static const int RULER_BOT = HBAR_H + RULER_H;
 
 // ============================================================================
 //  State
@@ -515,12 +518,33 @@ static void PaintPanel(HDC dc, int W, int H)
 
     std::vector<TempoPt> tm = GetTempoMap();
 
-    int trackTop = RULER_H;
+    int trackTop = RULER_BOT;
     int trackBot = H - INFO_H;
     if (trackBot <= trackTop) trackBot = trackTop + 1;
 
     // ---------- track background ----------
     FillRectC(dc, 0, trackTop, W, trackBot, COL_TRACKBG);
+
+    // ---------- project grid, mirroring the arrange grid ----------
+    {
+        double division = 0.0;
+        int swingmode = 0;
+        double swingamt = 0.0;
+        GetSetProjectGrid(nullptr, false, &division, &swingmode, &swingamt);
+        if (division > 1e-6 && division < 4.0) {
+            double q0 = TimeMap2_timeToQN(nullptr, A.t0);
+            double q1 = TimeMap2_timeToQN(nullptr, A.t0 + A.span);
+            double startQ = std::floor(q0 / division) * division;
+            int guard = 0;
+            for (double q = startQ; q <= q1 + division && guard < 20000;
+                 q += division, ++guard) {
+                double t = TimeMap2_QNToTime(nullptr, q);
+                int x = TimeToX(t);
+                if (x < 0 || x > W) continue;
+                LineC(dc, x, trackTop, x, trackBot, COL_GRID_DIM);
+            }
+        }
+    }
 
     // ---------- beat + bar grid ----------
     int mFirst = MeasureAtTime(A.t0) - 1;
@@ -577,7 +601,7 @@ static void PaintPanel(HDC dc, int W, int H)
         if (r <= 0) continue;
         if (pos < A.t0 || pos > A.t0 + A.span) continue;
         int x = TimeToX(pos);
-        LineC(dc, x, RULER_H, x, trackBot, COL_MARKER);
+        LineC(dc, x, RULER_BOT, x, trackBot, COL_MARKER);
         if (name && name[0]) {
             TextCStr(dc, x + 3, trackTop + 2, name, COL_MARKER, A.font_small);
         }
@@ -594,17 +618,22 @@ static void PaintPanel(HDC dc, int W, int H)
     }
 
     // ---------- ruler ----------
-    FillRectC(dc, 0, 0, W, RULER_H, COL_RULER);
-    LineC(dc, 0, RULER_H - 1, W, RULER_H - 1, COL_RULER_SEP);
+    // handle strip first: it owns the top HBAR_H pixels, so grabbing a cursor
+    // can never land on a bar line
+    FillRectC(dc, 0, 0, W, HBAR_H, RGB(18, 19, 22));
+    LineC(dc, 0, HBAR_H - 1, W, HBAR_H - 1, COL_RULER_SEP);
+
+    FillRectC(dc, 0, RULER_TOP, W, RULER_BOT, COL_RULER);
+    LineC(dc, 0, RULER_BOT - 1, W, RULER_BOT - 1, COL_RULER_SEP);
 
     for (size_t i = 0; i < bars.size(); ++i) {
         int x = TimeToX(bars[i].t);
         if (x < -40 || x > W) continue;
-        LineC(dc, x, RULER_H - 10, x, RULER_H - 1, COL_BAR);
+        LineC(dc, x, RULER_BOT - 10, x, RULER_BOT - 1, COL_BAR);
 
         wchar_t buf[32];
         swprintf_s(buf, L"%d", bars[i].m);
-        TextC(dc, x + 4, 2, buf, COL_TEXT, A.font);
+        TextC(dc, x + 4, RULER_TOP + 2, buf, COL_TEXT, A.font);
 
         // current tempo under the bar number
         int idx = 0;
@@ -614,7 +643,7 @@ static void PaintPanel(HDC dc, int W, int H)
         }
         wchar_t tb[32];
         swprintf_s(tb, L"%.1f", tm[idx].bpm);
-        TextC(dc, x + 4, 26, tb, COL_GRIDTXT, A.font_small);
+        TextC(dc, x + 4, RULER_TOP + 26, tb, COL_GRIDTXT, A.font_small);
     }
 
     // ---------- selected / hovered bar highlight ----------
@@ -623,8 +652,8 @@ static void PaintPanel(HDC dc, int W, int H)
         double t2 = MeasureStartTime(tm, A.sel_measure + 1);
         int x1 = TimeToX(t1), x2 = TimeToX(t2);
         if (x2 > 0 && x1 < W) {
-            LineC(dc, x1, RULER_H, x1, trackBot, COL_BAR_HL, 2);
-            LineC(dc, x2, RULER_H, x2, trackBot, COL_BAR_HL, 1);
+            LineC(dc, x1, RULER_BOT, x1, trackBot, COL_BAR_HL, 2);
+            LineC(dc, x2, RULER_BOT, x2, trackBot, COL_BAR_HL, 1);
         }
     }
 
@@ -638,10 +667,10 @@ static void PaintPanel(HDC dc, int W, int H)
     double cur = GetCursorPosition();
     if (cur >= A.t0 && cur <= A.t0 + A.span) {
         int x = TimeToX(cur);
-        LineC(dc, x, HANDLE_H, x, trackBot, COL_EDITCUR, 1);
+        LineC(dc, x, RULER_BOT, x, trackBot, COL_EDITCUR, 1);
 
-        // drag handle (triangle) at the top
-        POINT pts[3] = { { x - 6, 2 }, { x + 6, 2 }, { x, HANDLE_H - 2 } };
+        // drag handle, centred in the strip ABOVE the ruler
+        POINT pts[3] = { { x - 7, 3 }, { x + 7, 3 }, { x, HBAR_H - 4 } };
         HBRUSH br = CreateSolidBrush(COL_HANDLE);
         HPEN pen = CreatePen(PS_SOLID, 1, COL_HANDLE);
         HGDIOBJ ob = SelectObject(dc, br);
@@ -657,7 +686,9 @@ static void PaintPanel(HDC dc, int W, int H)
     double play = GetPlayPosition();
     if (play >= A.t0 && play <= A.t0 + A.span) {
         int x = TimeToX(play);
-        LineC(dc, x, HANDLE_H, x, trackBot, COL_PLAYCUR, 2);
+        LineC(dc, x, RULER_BOT, x, trackBot, COL_PLAYCUR, 2);
+        // read-only marker in the handle strip
+        FillRectC(dc, x - 4, HBAR_H - 10, x + 5, HBAR_H - 3, COL_PLAYCUR);
     }
 
     // ---------- info bar ----------
@@ -1092,10 +1123,10 @@ static int HitTestBarLine(int x, int tolerance)
 
 static bool HitTestCursorHandle(int x, int y)
 {
-    if (y > HANDLE_H + 4) return false;
+    if (y >= HBAR_H) return false;   // handle strip only, never the ruler
     double cur = GetCursorPosition();
     int cx = TimeToX(cur);
-    return std::abs(cx - x) <= 8;
+    return std::abs(cx - x) <= 9;
 }
 
 // ============================================================================
@@ -1183,15 +1214,20 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
 
-        int m = HitTestBarLine(x, 8);
-        if (m >= 0) {
-            BeginBarDrag(m);
-            return 0;
+        // bar lines only exist below the handle strip
+        if (y >= RULER_TOP) {
+            int m = HitTestBarLine(x, 8);
+            if (m >= 0) {
+                BeginBarDrag(m);
+                return 0;
+            }
         }
 
-        // plain click: move the edit cursor
+        // plain click anywhere else: seek the edit cursor, exactly like
+        // clicking REAPER's own ruler
         SetEditCurPos(XToTime(x), true, false);
         A.sel_measure = MeasureAtTime(XToTime(x));
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
 
@@ -1219,8 +1255,9 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
 
-        int m = HitTestBarLine(x, 8);
-        HCURSOR want = (m >= 0 || HitTestCursorHandle(x, GET_Y_LPARAM(lp)))
+        int hy = GET_Y_LPARAM(lp);
+        int m = (hy >= RULER_TOP) ? HitTestBarLine(x, 8) : -1;
+        HCURSOR want = (m >= 0 || HitTestCursorHandle(x, hy))
                        ? LoadCursor(nullptr, IDC_SIZEWE)
                        : LoadCursor(nullptr, IDC_ARROW);
         SetCursor(want);
@@ -1263,6 +1300,11 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) { ShowWindow(hwnd, SW_HIDE); g_visible = false; return 0; }
+        if (wp == VK_SPACE) {
+            // same transport as the main window: Play/stop
+            Main_OnCommand(40044, 0);
+            return 0;
+        }
         if (wp == 'M') {
             A.mode = (A.mode == MODE_NOTE) ? MODE_AUDIO : MODE_NOTE;
             InvalidateRect(hwnd, nullptr, FALSE);
