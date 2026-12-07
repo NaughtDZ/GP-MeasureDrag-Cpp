@@ -182,6 +182,7 @@ static std::vector<NoteSnap> g_noteSnap;
 static HINSTANCE g_hInst  = nullptr;
 static HWND      g_hwnd   = nullptr;
 static int       g_cmd_id = 0;
+static int       g_cmd_id_panel = 0;
 static bool      g_visible= false;
 
 // ============================================================================
@@ -1198,6 +1199,288 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 // ============================================================================
+//  Arrange-timeline overlay
+//
+//  A child window of REAPER's own time ruler (class REAPERTimeDisplay). Its
+//  window region is the UNION of a narrow strip around every bar line, so the
+//  strips are the only pixels it owns -- every other pixel still belongs to
+//  REAPER and its mouse handling is untouched. Dragging a strip drags that bar.
+// ============================================================================
+
+static HWND g_overlay       = nullptr;
+static HWND g_overlayParent = nullptr;
+static bool g_overlayDrag   = false;
+
+static const wchar_t* kOverlayClass = L"GPMeasureDragOverlay";
+
+static void GetArrangeRange(double* t0, double* t1)
+{
+    *t0 = 0.0; *t1 = 1.0;
+    GetSet_ArrangeView2(nullptr, false, 0, 0, t0, t1);
+    if (*t1 <= *t0 + 1e-9) *t1 = *t0 + 1.0;
+}
+
+struct FindCtx { const wchar_t* cls; HWND found; };
+
+static BOOL CALLBACK FindByClassProc(HWND h, LPARAM lp)
+{
+    FindCtx* ctx = (FindCtx*)lp;
+    wchar_t buf[256] = {0};
+    GetClassNameW(h, buf, 255);
+    if (wcscmp(buf, ctx->cls) == 0) { ctx->found = h; return FALSE; }
+    return TRUE;
+}
+
+static HWND FindDescendantByClass(HWND root, const wchar_t* cls)
+{
+    FindCtx ctx = { cls, nullptr };
+    EnumChildWindows(root, FindByClassProc, (LPARAM)&ctx);
+    return ctx.found;
+}
+
+static int OverlayTimeToX(double t, double t0, double t1, int w)
+{
+    if (t1 <= t0 || w <= 0) return 0;
+    return (int)std::lround((t - t0) / (t1 - t0) * (double)w);
+}
+
+static int OverlayHitTest(int x, int w)
+{
+    double t0 = 0.0, t1 = 1.0;
+    GetArrangeRange(&t0, &t1);
+    std::vector<TempoPt> tm = GetTempoMap();
+
+    int mFirst = MeasureAtTime(t0) - 1;
+    if (mFirst < 1) mFirst = 1;
+    int mLast  = MeasureAtTime(t1) + 1;
+
+    int best = -1, bestDist = 9999;
+    for (int m = mFirst; m <= mLast; ++m) {
+        double t = MeasureStartTime(tm, m);
+        int bx = OverlayTimeToX(t, t0, t1, w);
+        int d = std::abs(bx - x);
+        if (d < bestDist) { bestDist = d; best = m; }
+    }
+    return (bestDist <= 7) ? best : -1;
+}
+
+// SnapTime() works in the panel's coordinate system; borrow it for the overlay
+// by temporarily adopting the arrange view.
+static double OverlaySnapTime(int x, int w)
+{
+    double t0 = 0.0, t1 = 1.0;
+    GetArrangeRange(&t0, &t1);
+
+    double savedT0 = A.t0, savedSpan = A.span;
+    int    savedW  = ViewW;
+
+    A.t0   = t0;
+    A.span = t1 - t0;
+    ViewW  = std::max(1, w);
+
+    double r = SnapTime(x);
+
+    A.t0   = savedT0;
+    A.span = savedSpan;
+    ViewW  = savedW;
+    return r;
+}
+
+static void UpdateOverlayRegion()
+{
+    if (!g_overlay || !IsWindow(g_overlay)) return;
+    if (!g_overlayParent || !IsWindow(g_overlayParent)) return;
+
+    RECT rc;
+    GetClientRect(g_overlayParent, &rc);
+    int w = rc.right, h = rc.bottom;
+    if (w <= 0 || h <= 0) return;
+
+    SetWindowPos(g_overlay, nullptr, 0, 0, w, h,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+
+    double t0 = 0.0, t1 = 1.0;
+    GetArrangeRange(&t0, &t1);
+    std::vector<TempoPt> tm = GetTempoMap();
+
+    int mFirst = MeasureAtTime(t0) - 1;
+    if (mFirst < 1) mFirst = 1;
+    int mLast  = MeasureAtTime(t1) + 1;
+    if (mLast - mFirst > 2000) mLast = mFirst + 2000;
+
+    HRGN total = CreateRectRgn(0, 0, 0, 0);
+    int n = 0;
+    for (int m = mFirst; m <= mLast; ++m) {
+        double t = MeasureStartTime(tm, m);
+        int x = OverlayTimeToX(t, t0, t1, w);
+        if (x < -8 || x > w + 8) continue;
+        HRGN r = CreateRectRgn(x - 6, 0, x + 6, h);
+        CombineRgn(total, total, r, RGN_OR);
+        DeleteObject(r);
+        ++n;
+    }
+
+    if (n == 0) { DeleteObject(total); return; }
+    SetWindowRgn(g_overlay, total, TRUE);   // system owns `total` on success
+}
+
+static void DestroyOverlay();
+
+static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int w = rc.right, h = rc.bottom;
+
+        double t0 = 0.0, t1 = 1.0;
+        GetArrangeRange(&t0, &t1);
+        std::vector<TempoPt> tm = GetTempoMap();
+
+        int mFirst = MeasureAtTime(t0) - 1;
+        if (mFirst < 1) mFirst = 1;
+        int mLast  = MeasureAtTime(t1) + 1;
+
+        for (int m = mFirst; m <= mLast; ++m) {
+            double t = MeasureStartTime(tm, m);
+            int x = OverlayTimeToX(t, t0, t1, w);
+            if (x < -8 || x > w + 8) continue;
+
+            bool hot = g_overlayDrag && m == A.drag_measure;
+            RECT hr = { x - 4, 1, x + 5, h - 1 };
+            HBRUSH br = CreateSolidBrush(hot ? RGB(255, 235, 120)
+                                             : RGB(255, 170, 56));
+            FillRect(dc, &hr, br);
+            DeleteObject(br);
+
+            // grip dots
+            HPEN pen = CreatePen(PS_SOLID, 1, RGB(60, 40, 10));
+            HGDIOBJ op = SelectObject(dc, pen);
+            for (int y = 6; y < h - 6; y += 7) {
+                MoveToEx(dc, x - 2, y, nullptr);
+                LineTo(dc, x + 3, y);
+            }
+            SelectObject(dc, op);
+            DeleteObject(pen);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_LBUTTONDOWN: {
+        int x = GET_X_LPARAM(lp);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int m = OverlayHitTest(x, rc.right);
+        if (m >= 0) {
+            BeginBarDrag(m);
+            g_overlayDrag = true;
+            SetCapture(hwnd);
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
+    }
+
+    case WM_MOUSEMOVE: {
+        if (!g_overlayDrag) return 0;
+        int x = GET_X_LPARAM(lp);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        double target = OverlaySnapTime(x, rc.right);
+        ApplyBarDrag(target);
+        UpdateOverlayRegion();
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
+
+    case WM_LBUTTONUP: {
+        if (g_overlayDrag) {
+            g_overlayDrag = false;
+            EndBarDrag();
+            ReleaseCapture();
+            UpdateOverlayRegion();
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
+    }
+
+    case WM_RBUTTONDOWN:
+        DestroyOverlay();
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void CreateOverlay()
+{
+    if (g_overlay && IsWindow(g_overlay)) return;
+
+    HWND main = GetMainHwnd();
+    if (!main) { LogMsg("overlay: no main hwnd"); return; }
+
+    g_overlayParent = FindDescendantByClass(main, L"REAPERTimeDisplay");
+    if (!g_overlayParent) {
+        LogMsg("overlay: REAPERTimeDisplay not found");
+        MessageBoxW(nullptr,
+                    L"找不到 REAPER 的时间标尺窗口 (REAPERTimeDisplay)。\n"
+                    L"请确认时间标尺可见，然后重试。",
+                    L"GP-MeasureDrag", MB_OK | MB_ICONWARNING);
+        return;
+    }
+
+    WNDCLASSEXW wc = {0};
+    wc.cbSize        = sizeof(wc);
+    wc.style         = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc   = OverlayProc;
+    wc.hInstance     = g_hInst;
+    wc.lpszClassName = kOverlayClass;
+    wc.hCursor       = LoadCursor(nullptr, IDC_SIZEWE);
+    RegisterClassExW(&wc);
+
+    RECT rc;
+    GetClientRect(g_overlayParent, &rc);
+
+    g_overlay = CreateWindowExW(
+        0, kOverlayClass, L"",
+        WS_CHILD | WS_VISIBLE,
+        0, 0, (rc.right > 0 ? (int)rc.right : 1), (rc.bottom > 0 ? (int)rc.bottom : 1),
+        g_overlayParent, nullptr, g_hInst, nullptr);
+
+    if (!g_overlay) {
+        LogMsg("overlay: CreateWindowEx failed");
+        return;
+    }
+
+    UpdateOverlayRegion();
+    InvalidateRect(g_overlay, nullptr, TRUE);
+    LogMsg("overlay: created on REAPERTimeDisplay");
+}
+
+static void DestroyOverlay()
+{
+    if (g_overlay && IsWindow(g_overlay)) {
+        DestroyWindow(g_overlay);
+    }
+    g_overlay = nullptr;
+    g_overlayParent = nullptr;
+    g_overlayDrag = false;
+    LogMsg("overlay: destroyed");
+}
+
+static void ToggleOverlay()
+{
+    if (g_overlay && IsWindow(g_overlay)) DestroyOverlay();
+    else CreateOverlay();
+}
+
+// ============================================================================
 //  Panel lifetime
 // ============================================================================
 
@@ -1279,8 +1562,18 @@ static void TogglePanel()
 //  Timer
 // ============================================================================
 
+static int g_overlayTick = 0;
+
 static void TimerProc()
 {
+    // keep the timeline handles glued to the bar lines
+    if (g_overlay && IsWindow(g_overlay)) {
+        if (g_overlayDrag || (++g_overlayTick % 6) == 0) {
+            UpdateOverlayRegion();
+            InvalidateRect(g_overlay, nullptr, FALSE);
+        }
+    }
+
     if (!g_hwnd || !g_visible) return;
     if (!IsWindowVisible(g_hwnd)) return;
 
@@ -1302,6 +1595,10 @@ static bool HookCommand2(KbdSectionInfo* sec, int command, int val, int val2,
                          int relmode, HWND hwnd)
 {
     if (command == g_cmd_id) {
+        ToggleOverlay();
+        return true;
+    }
+    if (command == g_cmd_id_panel) {
         TogglePanel();
         return true;
     }
@@ -1311,6 +1608,10 @@ static bool HookCommand2(KbdSectionInfo* sec, int command, int val, int val2,
 static bool HookCommand(int command, int flag)
 {
     if (command == g_cmd_id) {
+        ToggleOverlay();
+        return true;
+    }
+    if (command == g_cmd_id_panel) {
         TogglePanel();
         return true;
     }
@@ -1320,7 +1621,14 @@ static bool HookCommand(int command, int flag)
 static custom_action_register_t g_action = {
     0,
     "GP_MEASUREDRAG_TOGGLE",
-    "GP: Toggle MeasureDrag",
+    "GP: Toggle MeasureDrag (timeline handles)",
+    nullptr
+};
+
+static custom_action_register_t g_actionPanel = {
+    0,
+    "GP_MEASUREDRAG_PANEL",
+    "GP: Toggle MeasureDrag (floating panel)",
     nullptr
 };
 
@@ -1350,6 +1658,9 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
         LogMsg("FAIL: custom_action register");
         return 0;
     }
+
+    g_cmd_id_panel = rec->Register("custom_action", &g_actionPanel);
+    LogMsg(("panel action id = " + std::to_string(g_cmd_id_panel)).c_str());
 
     rec->Register("hookcommand2", (void*)HookCommand2);
     rec->Register("hookcommand",  (void*)HookCommand);
