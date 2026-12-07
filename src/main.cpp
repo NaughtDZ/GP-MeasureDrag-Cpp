@@ -43,7 +43,7 @@ static custom_action_register_t g_action = {
     nullptr
 };
 
-extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRY(
+extern "C" REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     REAPER_PLUGIN_HINSTANCE hInstance, reaper_plugin_info_t* rec)
 {
     if (!rec)
