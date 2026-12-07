@@ -20,6 +20,7 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 #include "reaper_plugin.h"
 #define REAPERAPI_IMPLEMENT
@@ -176,6 +177,8 @@ struct NoteSnap {
     bool   sel      = false;
     double startSec = 0.0;
     double endSec   = 0.0;
+    double startPpq = 0.0;   // PPQ before the drag; the key into the event buffer
+    double endPpq   = 0.0;
 };
 static std::vector<NoteSnap> g_noteSnap;
 
@@ -838,6 +841,8 @@ static void SnapshotNotes()
                 ns.sel      = s;
                 ns.startSec = MIDI_GetProjTimeFromPPQPos(tk, sp);
                 ns.endSec   = MIDI_GetProjTimeFromPPQPos(tk, ep);
+                ns.startPpq = sp;
+                ns.endPpq   = ep;
                 g_noteSnap.push_back(ns);
             }
         }
@@ -847,6 +852,99 @@ static void SnapshotNotes()
             " notes on " + std::to_string(ntracks) + " tracks").c_str());
 }
 
+// Rewrite every pinned note of one take with a SINGLE MIDI_SetAllEvts call.
+//
+// MIDI_SetNote() linear-scans the take's event list for the note index, so
+// pinning n notes is O(n^2) -- 2790 notes measured 851 ms. Reading the whole
+// event buffer, patching the ticks and writing it back once is O(n).
+//
+// Event layout from the SDK: { int offset, char flag, int msglen, msg[] },
+// where offset is MIDI ticks since the previous event and REAPER's tick
+// resolution is 960 per quarter note.
+static bool RestoreTakeFast(MediaItem_Take* take)
+{
+    int sz = 0;
+    if (!MIDI_GetAllEvts(take, nullptr, &sz) || sz <= 0) return false;
+    std::vector<char> buf((size_t)sz);
+    if (!MIDI_GetAllEvts(take, buf.data(), &sz) || sz <= 0) return false;
+
+    struct Ev { int off; char flag; std::vector<char> msg; };
+    std::vector<Ev> evs;
+    evs.reserve(4096);
+
+    size_t p = 0;
+    while (p + 9 <= (size_t)sz) {
+        Ev e;
+        int mlen = 0;
+        memcpy(&e.off, buf.data() + p, 4);
+        e.flag = buf[p + 4];
+        memcpy(&mlen, buf.data() + p + 5, 4);
+        p += 9;
+        if (mlen < 0 || p + (size_t)mlen > (size_t)sz) return false;
+        e.msg.assign(buf.begin() + (ptrdiff_t)p,
+                     buf.begin() + (ptrdiff_t)(p + (size_t)mlen));
+        p += (size_t)mlen;
+        evs.push_back(std::move(e));
+    }
+    if (evs.empty()) return false;
+
+    const double TPQ = 960.0;
+
+    std::unordered_map<long long, long long> startMap, endMap;
+    for (size_t i = 0; i < g_noteSnap.size(); ++i) {
+        const NoteSnap& ns = g_noteSnap[i];
+        if (ns.take != take) continue;
+        double sp = MIDI_GetPPQPosFromProjTime(take, ns.startSec);
+        double ep = MIDI_GetPPQPosFromProjTime(take, ns.endSec);
+        startMap[(long long)llround(ns.startPpq * TPQ)] = (long long)llround(sp * TPQ);
+        endMap  [(long long)llround(ns.endPpq   * TPQ)] = (long long)llround(ep * TPQ);
+    }
+    if (startMap.empty()) return false;
+
+    long long absTick = 0;
+    long long prevNew = 0;
+    bool patched = false;
+
+    for (size_t i = 0; i < evs.size(); ++i) {
+        Ev& e = evs[i];
+        absTick += (long long)e.off;
+
+        long long newTick = absTick;
+        if (e.msg.size() >= 3) {
+            unsigned char st = (unsigned char)e.msg[0];
+            int type = st & 0xF0;
+            unsigned char vel = (unsigned char)e.msg[2];
+            if (type == 0x90 && vel > 0) {
+                auto it = startMap.find(absTick);
+                if (it != startMap.end()) { newTick = it->second; patched = true; }
+            } else if (type == 0x80 || (type == 0x90 && vel == 0)) {
+                auto it = endMap.find(absTick);
+                if (it != endMap.end()) { newTick = it->second; patched = true; }
+            }
+        }
+
+        if (newTick < prevNew) newTick = prevNew;   // events must stay ordered
+        e.off = (int)(newTick - prevNew);
+        prevNew = newTick;
+    }
+    if (!patched) return false;
+
+    std::vector<char> out;
+    out.reserve(buf.size() + 64);
+    for (size_t i = 0; i < evs.size(); ++i) {
+        Ev& e = evs[i];
+        int mlen = (int)e.msg.size();
+        out.insert(out.end(), (const char*)&e.off, (const char*)&e.off + 4);
+        out.push_back(e.flag);
+        out.insert(out.end(), (const char*)&mlen, (const char*)&mlen + 4);
+        out.insert(out.end(), e.msg.begin(), e.msg.end());
+    }
+
+    if (!MIDI_SetAllEvts(take, out.data(), (int)out.size())) return false;
+    MIDI_Sort(take);
+    return true;
+}
+
 static void RestoreNotes()
 {
     if (g_noteSnap.empty()) {
@@ -854,34 +952,40 @@ static void RestoreNotes()
         return;
     }
 
-    LogMsg(("RestoreNotes: restoring " + std::to_string(g_noteSnap.size()) +
-            " notes").c_str());
-
     std::vector<MediaItem_Take*> takes;
-    int failed = 0;
     for (size_t i = 0; i < g_noteSnap.size(); ++i) {
-        NoteSnap& ns = g_noteSnap[i];
-        if (!ns.take) { ++failed; continue; }
-        double sp = MIDI_GetPPQPosFromProjTime(ns.take, ns.startSec);
-        double ep = MIDI_GetPPQPosFromProjTime(ns.take, ns.endSec);
-        bool nosort = true;
-        bool ok = MIDI_SetNote(ns.take, ns.idx, nullptr, nullptr, &sp, &ep,
-                               nullptr, nullptr, nullptr, &nosort);
-        if (!ok) ++failed;
-
-        if (i == 0) {
-            char b[256];
-            double back = MIDI_GetProjTimeFromPPQPos(ns.take, sp);
-            sprintf_s(b,
-                      "  note0 idx=%d want=%.6f -> ppq=%.6f -> readback=%.6f ok=%d",
-                      ns.idx, ns.startSec, sp, back, ok ? 1 : 0);
-            LogMsg(b);
-        }
-        if (std::find(takes.begin(), takes.end(), ns.take) == takes.end())
-            takes.push_back(ns.take);
+        MediaItem_Take* tk = g_noteSnap[i].take;
+        if (tk && std::find(takes.begin(), takes.end(), tk) == takes.end())
+            takes.push_back(tk);
     }
-    for (size_t i = 0; i < takes.size(); ++i) MIDI_Sort(takes[i]);
-    LogMsg(("RestoreNotes: failed=" + std::to_string(failed)).c_str());
+
+    int fastOk = 0, slowOk = 0, failed = 0;
+    for (size_t i = 0; i < takes.size(); ++i) {
+        MediaItem_Take* tk = takes[i];
+        if (RestoreTakeFast(tk)) { ++fastOk; continue; }
+
+        // fallback: the old per-note rewrite
+        LogMsg("RestoreNotes: fast path bailed out, falling back to MIDI_SetNote");
+        bool any = false;
+        for (size_t k = 0; k < g_noteSnap.size(); ++k) {
+            NoteSnap& ns = g_noteSnap[k];
+            if (ns.take != tk) continue;
+            double sp = MIDI_GetPPQPosFromProjTime(tk, ns.startSec);
+            double ep = MIDI_GetPPQPosFromProjTime(tk, ns.endSec);
+            bool nosort = true;
+            if (!MIDI_SetNote(tk, ns.idx, nullptr, nullptr, &sp, &ep,
+                              nullptr, nullptr, nullptr, &nosort)) ++failed;
+            any = true;
+        }
+        if (any) { MIDI_Sort(tk); ++slowOk; }
+    }
+
+    {
+        char b[256];
+        sprintf_s(b, "RestoreNotes: takes=%d fast=%d fallback=%d failed=%d",
+                  (int)takes.size(), fastOk, slowOk, failed);
+        LogMsg(b);
+    }
     g_noteSnap.clear();
 }
 
@@ -1332,6 +1436,11 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND:
         return 1;
 
+    case WM_MOUSEACTIVATE:
+        // Never take focus away from REAPER: otherwise the global keyboard
+        // shortcuts stop working as soon as a handle is clicked.
+        return MA_NOACTIVATE;
+
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
@@ -1448,7 +1557,7 @@ static void CreateOverlay()
     GetClientRect(g_overlayParent, &rc);
 
     g_overlay = CreateWindowExW(
-        0, kOverlayClass, L"",
+        WS_EX_NOACTIVATE, kOverlayClass, L"",
         WS_CHILD | WS_VISIBLE,
         0, 0, (rc.right > 0 ? (int)rc.right : 1), (rc.bottom > 0 ? (int)rc.bottom : 1),
         g_overlayParent, nullptr, g_hInst, nullptr);
@@ -1594,12 +1703,14 @@ static void TimerProc()
 static bool HookCommand2(KbdSectionInfo* sec, int command, int val, int val2,
                          int relmode, HWND hwnd)
 {
+    // The timeline-overlay experiment is parked: the floating panel is the
+    // supported UI (it does not fight REAPER for focus or screen space).
     if (command == g_cmd_id) {
-        ToggleOverlay();
+        TogglePanel();
         return true;
     }
     if (command == g_cmd_id_panel) {
-        TogglePanel();
+        ToggleOverlay();
         return true;
     }
     return false;
@@ -1608,11 +1719,11 @@ static bool HookCommand2(KbdSectionInfo* sec, int command, int val, int val2,
 static bool HookCommand(int command, int flag)
 {
     if (command == g_cmd_id) {
-        ToggleOverlay();
+        TogglePanel();
         return true;
     }
     if (command == g_cmd_id_panel) {
-        TogglePanel();
+        ToggleOverlay();
         return true;
     }
     return false;
@@ -1621,14 +1732,14 @@ static bool HookCommand(int command, int flag)
 static custom_action_register_t g_action = {
     0,
     "GP_MEASUREDRAG_TOGGLE",
-    "GP: Toggle MeasureDrag (timeline handles)",
+    "GP: Toggle MeasureDrag (floating panel)",
     nullptr
 };
 
 static custom_action_register_t g_actionPanel = {
     0,
-    "GP_MEASUREDRAG_PANEL",
-    "GP: Toggle MeasureDrag (floating panel)",
+    "GP_MEASUREDRAG_OVERLAY",
+    "GP: Toggle MeasureDrag (timeline handles, experimental)",
     nullptr
 };
 
