@@ -1018,18 +1018,24 @@ static void SnapshotNotes()
 // resolution is 960 per quarter note.
 static bool RestoreTakeFast(MediaItem_Take* take)
 {
-    int sz = 0;
-    // NeedBig convention: the first call with a null buffer only fills in the
-    // required size and returns false. Treating that as an error was why the
-    // whole fast path never ran.
-    MIDI_GetAllEvts(take, nullptr, &sz);
+    // NeedBig: REAPER only reports the required size when it is handed a real
+    // buffer that turns out to be too small. Passing nullptr just returns
+    // without touching sz (which is why this always looked like an empty take).
+    int sz = 1 << 20;                       // 1 MB starting guess
+    std::vector<char> buf((size_t)sz);
+    if (!MIDI_GetAllEvts(take, buf.data(), &sz)) {
+        if (sz <= 0) {
+            LogMsg("  MIDI_GetAllEvts: size query returned 0");
+            return false;
+        }
+        buf.assign((size_t)sz, 0);
+        if (!MIDI_GetAllEvts(take, buf.data(), &sz)) {
+            LogMsg("  MIDI_GetAllEvts: second call failed");
+            return false;
+        }
+    }
     if (sz <= 0) {
         LogMsg("  MIDI_GetAllEvts: empty buffer");
-        return false;
-    }
-    std::vector<char> buf((size_t)sz);
-    if (!MIDI_GetAllEvts(take, buf.data(), &sz) || sz <= 0) {
-        LogMsg("  MIDI_GetAllEvts: second call failed");
         return false;
     }
 
