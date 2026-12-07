@@ -20,6 +20,7 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <unordered_map>
 
 #include "reaper_plugin.h"
@@ -1042,36 +1043,95 @@ static bool RestoreTakeFast(MediaItem_Take* take)
     }
     if (evs.empty()) return false;
 
-    const double TPQ = 960.0;
-
-    // Diagnostic: measure the round trip PPQ -> time -> PPQ for the first note
-    // of this take. If the note ends up visibly left of the bar line, this
-    // number tells us whether the error comes from the tick quantisation (sub
-    // millisecond) or from something structurally wrong (many milliseconds).
+    // ---- detect the event-buffer tick resolution -------------------------
+    // The SDK documents the offsets only as "MIDI ticks". 960 per quarter note
+    // was assumed but the matching never fired, so derive it from the data:
+    // the first note-on in the buffer is the earliest note, and so is the
+    // smallest PPQ in the snapshot for this take.
+    double TPQ = 0.0;
     {
+        long long at = 0, firstOn = -1;
+        for (size_t i = 0; i < evs.size(); ++i) {
+            if (evs[i].off < 0) { at = -1; break; }
+            at += (long long)evs[i].off;
+            const std::vector<char>& m = evs[i].msg;
+            if (m.size() >= 3) {
+                unsigned char st = (unsigned char)m[0];
+                if ((st & 0xF0) == 0x90 && (unsigned char)m[2] > 0) {
+                    firstOn = at;
+                    break;
+                }
+            }
+        }
+
+        double  firstPpq = 0.0;
+        bool    havePpq  = false;
         for (size_t i = 0; i < g_noteSnap.size(); ++i) {
             const NoteSnap& ns = g_noteSnap[i];
             if (ns.take != take) continue;
-            double sp   = MIDI_GetPPQPosFromProjTime(take, ns.startSec);
-            double back = MIDI_GetProjTimeFromPPQPos(take, sp);
-            char b[256];
-            sprintf_s(b, "  probe: want=%.6f got=%.6f delta=%+.3f ms ppq=%.6f",
-                      ns.startSec, back, (back - ns.startSec) * 1000.0, sp);
-            LogMsg(b);
-            break;
+            if (!havePpq || ns.startPpq < firstPpq) {
+                firstPpq = ns.startPpq;
+                havePpq  = true;
+            }
         }
+
+        if (firstOn > 0 && havePpq && firstPpq > 1e-9) {
+            double r = (double)firstOn / firstPpq;
+            if (r > 1.0 && r < 100000.0) TPQ = r;
+        }
+
+        char b[192];
+        sprintf_s(b, "  tpq probe: firstOn=%lld firstPpq=%.6f -> tpq=%.4f",
+                  firstOn, firstPpq, TPQ);
+        LogMsg(b);
     }
 
-    std::unordered_map<long long, long long> startMap, endMap;
-    for (size_t i = 0; i < g_noteSnap.size(); ++i) {
-        const NoteSnap& ns = g_noteSnap[i];
-        if (ns.take != take) continue;
-        double sp = MIDI_GetPPQPosFromProjTime(take, ns.startSec);
-        double ep = MIDI_GetPPQPosFromProjTime(take, ns.endSec);
-        startMap[(long long)llround(ns.startPpq * TPQ)] = (long long)llround(sp * TPQ);
-        endMap  [(long long)llround(ns.endPpq   * TPQ)] = (long long)llround(ep * TPQ);
+    if (TPQ < 1.0) {
+        LogMsg("  tpq probe failed; falling back");
+        return false;
     }
-    if (startMap.empty()) return false;
+
+    std::vector<std::pair<long long, long long> > ends;
+    std::vector<std::pair<long long, long long> > starts;
+    {
+        std::vector<std::pair<long long, long long> > tmp;
+        for (size_t i = 0; i < g_noteSnap.size(); ++i) {
+            const NoteSnap& ns = g_noteSnap[i];
+            if (ns.take != take) continue;
+            double sp = MIDI_GetPPQPosFromProjTime(take, ns.startSec);
+            double ep = MIDI_GetPPQPosFromProjTime(take, ns.endSec);
+            starts.push_back(std::make_pair((long long)llround(ns.startPpq * TPQ),
+                                            (long long)llround(sp * TPQ)));
+            ends.push_back(std::make_pair((long long)llround(ns.endPpq * TPQ),
+                                          (long long)llround(ep * TPQ)));
+        }
+        std::sort(starts.begin(), starts.end());
+        std::sort(ends.begin(), ends.end());
+    }
+    if (starts.empty()) return false;
+
+    auto lookup = [](const std::vector<std::pair<long long, long long> >& v,
+                     long long key, long long* out) -> bool {
+        // nearest entry within 2 ticks
+        auto it = std::lower_bound(v.begin(), v.end(),
+                                   std::make_pair(key, (long long)LLONG_MIN));
+        bool ok = false;
+        long long bestDelta = 3;
+        if (it != v.end() && llabs(it->first - key) < bestDelta) {
+            bestDelta = llabs(it->first - key);
+            *out = it->second;
+            ok = true;
+        }
+        if (it != v.begin()) {
+            --it;
+            if (llabs(it->first - key) < bestDelta) {
+                bestDelta = llabs(it->first - key);
+                *out = it->second;
+                ok = true;
+            }
+        }
+        return ok;
+    };
 
     long long absTick = 0;
     long long prevNew = 0;
@@ -1083,15 +1143,14 @@ static bool RestoreTakeFast(MediaItem_Take* take)
 
         long long newTick = absTick;
         if (e.msg.size() >= 3) {
-            unsigned char st = (unsigned char)e.msg[0];
-            int type = st & 0xF0;
-            unsigned char vel = (unsigned char)e.msg[2];
+            unsigned char st  = (unsigned char)e.msg[0];
+            int           type = st & 0xF0;
+            unsigned char vel  = (unsigned char)e.msg[2];
+            long long     mapped = 0;
             if (type == 0x90 && vel > 0) {
-                auto it = startMap.find(absTick);
-                if (it != startMap.end()) { newTick = it->second; patched = true; }
+                if (lookup(starts, absTick, &mapped)) { newTick = mapped; patched = true; }
             } else if (type == 0x80 || (type == 0x90 && vel == 0)) {
-                auto it = endMap.find(absTick);
-                if (it != endMap.end()) { newTick = it->second; patched = true; }
+                if (lookup(ends, absTick, &mapped)) { newTick = mapped; patched = true; }
             }
         }
 
@@ -1099,7 +1158,10 @@ static bool RestoreTakeFast(MediaItem_Take* take)
         e.off = (int)(newTick - prevNew);
         prevNew = newTick;
     }
-    if (!patched) return false;
+    if (!patched) {
+        LogMsg("  no note tick matched; falling back");
+        return false;
+    }
 
     std::vector<char> out;
     out.reserve(buf.size() + 64);
