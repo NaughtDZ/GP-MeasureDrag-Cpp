@@ -1044,6 +1044,24 @@ static bool RestoreTakeFast(MediaItem_Take* take)
 
     const double TPQ = 960.0;
 
+    // Diagnostic: measure the round trip PPQ -> time -> PPQ for the first note
+    // of this take. If the note ends up visibly left of the bar line, this
+    // number tells us whether the error comes from the tick quantisation (sub
+    // millisecond) or from something structurally wrong (many milliseconds).
+    {
+        for (size_t i = 0; i < g_noteSnap.size(); ++i) {
+            const NoteSnap& ns = g_noteSnap[i];
+            if (ns.take != take) continue;
+            double sp   = MIDI_GetPPQPosFromProjTime(take, ns.startSec);
+            double back = MIDI_GetProjTimeFromPPQPos(take, sp);
+            char b[256];
+            sprintf_s(b, "  probe: want=%.6f got=%.6f delta=%+.3f ms ppq=%.6f",
+                      ns.startSec, back, (back - ns.startSec) * 1000.0, sp);
+            LogMsg(b);
+            break;
+        }
+    }
+
     std::unordered_map<long long, long long> startMap, endMap;
     for (size_t i = 0; i < g_noteSnap.size(); ++i) {
         const NoteSnap& ns = g_noteSnap[i];
@@ -1223,31 +1241,15 @@ static double SnapTime(int x)
         }
     }
 
-    // 3) project grid  (GetSetProjectGrid reports whole notes: 0.25 = quarter)
+    // 3) project grid — ask REAPER itself. The display grid and the snap grid
+    // can be two different settings, and GetSetProjectGrid only reports one of
+    // them, so deriving the step from it kept landing on grid lines that were
+    // not actually active. SnapToGrid uses whatever is really enabled.
     {
-        double division = 0.0;
-        int swingmode = 0;
-        double swingamt = 0.0;
-        GetSetProjectGrid(nullptr, false, &division, &swingmode, &swingamt);
-
-        static double lastDiv = -1.0;
-        if (std::fabs(division - lastDiv) > 1e-12) {
-            lastDiv = division;
-            char b[160];
-            sprintf_s(b, "grid: division=%.8f -> stepqn=%.8f swingmode=%d swingamt=%.4f",
-                      division, division * 4.0, swingmode, swingamt);
-            LogMsg(b);
-        }
-
-        double stepQN = division * 4.0;
-        if (stepQN > 1e-6) {
-            double qn = TimeMap2_timeToQN(nullptr, t);
-            double snappedQN = std::floor(qn / stepQN + 0.5) * stepQN;
-            double st = TimeMap2_QNToTime(nullptr, snappedQN);
-            if (std::fabs(st - t) < tolT) {
-                g_snapKind = 3; g_snapT = st; g_snapX = x; g_snapWhat = "网格";
-                return st;
-            }
+        double sg = SnapToGrid(nullptr, t);
+        if (std::fabs(sg - t) < tolT) {
+            g_snapKind = 3; g_snapT = sg; g_snapX = x; g_snapWhat = "网格";
+            return sg;
         }
     }
 
