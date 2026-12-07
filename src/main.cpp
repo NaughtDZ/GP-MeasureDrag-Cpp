@@ -169,8 +169,11 @@ static App A;
 enum { MODE_NOTE = 0, MODE_AUDIO = 1 };
 
 struct NoteSnap {
-    MediaItem_Take* take = nullptr;
+    MediaItem_Take* take  = nullptr;
+    MediaTrack*     track = nullptr;
     int    idx      = 0;
+    int    pitch    = 60;
+    bool   sel      = false;
     double startSec = 0.0;
     double endSec   = 0.0;
 };
@@ -342,8 +345,47 @@ static MediaTrack* DisplayTrack()
     return tr;
 }
 
+// During a mode-A drag the notes must look frozen at their pre-drag wall-clock
+// positions, even though the live tempo map already moved them. Draw straight
+// from the snapshot so the bar lines slide under stationary notes.
+static void DrawNotesFromSnapshot(HDC dc, MediaTrack* tr, int top, int bot)
+{
+    int h = bot - top;
+    if (h < 8) return;
+
+    int lo = 127, hi = 0;
+    bool any = false;
+    for (size_t i = 0; i < g_noteSnap.size(); ++i) {
+        const NoteSnap& ns = g_noteSnap[i];
+        if (ns.track != tr) continue;
+        lo = std::min(lo, ns.pitch);
+        hi = std::max(hi, ns.pitch);
+        any = true;
+    }
+    if (!any) return;
+    if (hi - lo < 11) hi = std::min(127, lo + 11);
+
+    int rowH = std::max(2, h / std::max(1, hi - lo + 1));
+    for (size_t i = 0; i < g_noteSnap.size(); ++i) {
+        const NoteSnap& ns = g_noteSnap[i];
+        if (ns.track != tr) continue;
+        if (ns.endSec <= A.t0 || ns.startSec >= A.t0 + A.span) continue;
+        int x1 = TimeToX(ns.startSec);
+        int x2 = TimeToX(ns.endSec);
+        if (x2 - x1 < 2) x2 = x1 + 2;
+        int y = bot - (int)((double)(ns.pitch - lo) /
+                            (double)std::max(1, hi - lo + 1) * (double)h) - rowH;
+        FillRectC(dc, x1, y, x2, y + rowH, ns.sel ? COL_NOTE_SEL : COL_NOTE);
+    }
+}
+
 static void DrawMidiContent(HDC dc, MediaTrack* tr, int top, int bot)
 {
+    if (A.dragging_bar && A.mode == MODE_NOTE && !g_noteSnap.empty()) {
+        DrawNotesFromSnapshot(dc, tr, top, bot);
+        return;
+    }
+
     int h = bot - top;
     if (h < 8) return;
 
@@ -671,6 +713,12 @@ static void BeginBarDrag(int measure)
     A.drag_target  = A.drag_orig_t;
     A.sel_measure  = measure;
 
+    {
+        char b[128];
+        sprintf_s(b, "BeginBarDrag: measure=%d mode=%d", measure, A.mode);
+        LogMsg(b);
+    }
+
     if (A.mode == MODE_NOTE) SnapshotNotes();
 
     A.dirty_undo = true;
@@ -720,8 +768,28 @@ static void EndBarDrag()
 {
     A.dragging_bar = false;
 
+    {
+        char b[128];
+        sprintf_s(b, "EndBarDrag: mode=%d", A.mode);
+        LogMsg(b);
+    }
+
     // mode A: put every note back where it was in wall-clock time
-    if (A.mode == MODE_NOTE) RestoreNotes();
+    if (A.mode == MODE_NOTE) {
+        LARGE_INTEGER f, a, b;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&a);
+        RestoreNotes();
+        QueryPerformanceCounter(&b);
+        char t[160];
+        sprintf_s(t, "RestoreNotes took %.1f ms",
+                  (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)f.QuadPart);
+        LogMsg(t);
+    }
+
+    // The timer only repaints while dragging or playing, so without this the
+    // panel would keep showing the mid-drag frame until the next mouse move.
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, TRUE);
 
     if (A.dirty_undo) {
         A.dirty_undo = false;
@@ -741,48 +809,78 @@ static void EndBarDrag()
 static void SnapshotNotes()
 {
     g_noteSnap.clear();
-    MediaTrack* tr = DisplayTrack();
-    if (!tr) return;
 
-    int nitems = CountTrackMediaItems(tr);
-    for (int i = 0; i < nitems; ++i) {
-        MediaItem* it = GetTrackMediaItem(tr, i);
-        MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
-        if (!tk) continue;
-        int notes = 0, cc = 0, sysex = 0;
-        if (!MIDI_CountEvts(tk, &notes, &cc, &sysex)) continue;
-        for (int k = 0; k < notes; ++k) {
-            bool s = false, mu = false;
-            double sp = 0.0, ep = 0.0;
-            int ch = 0, pitch = 0, vel = 0;
-            if (!MIDI_GetNote(tk, k, &s, &mu, &sp, &ep, &ch, &pitch, &vel)) continue;
-            NoteSnap ns;
-            ns.take     = tk;
-            ns.idx      = k;
-            ns.startSec = MIDI_GetProjTimeFromPPQPos(tk, sp);
-            ns.endSec   = MIDI_GetProjTimeFromPPQPos(tk, ep);
-            g_noteSnap.push_back(ns);
+    // EVERY track, not just the selected one: in note mode the whole project's
+    // notes must keep their wall-clock position, otherwise dragging a bar line
+    // silently re-times every track that is not currently selected.
+    int ntracks = CountTracks(nullptr);
+    for (int ti = 0; ti < ntracks; ++ti) {
+        MediaTrack* tr = GetTrack(nullptr, ti);
+        if (!tr) continue;
+        int nitems = CountTrackMediaItems(tr);
+        for (int i = 0; i < nitems; ++i) {
+            MediaItem* it = GetTrackMediaItem(tr, i);
+            MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
+            if (!tk) continue;
+            int notes = 0, cc = 0, sysex = 0;
+            if (!MIDI_CountEvts(tk, &notes, &cc, &sysex)) continue;
+            for (int k = 0; k < notes; ++k) {
+                bool s = false, mu = false;
+                double sp = 0.0, ep = 0.0;
+                int ch = 0, pitch = 0, vel = 0;
+                if (!MIDI_GetNote(tk, k, &s, &mu, &sp, &ep, &ch, &pitch, &vel)) continue;
+                NoteSnap ns;
+                ns.take     = tk;
+                ns.track    = tr;
+                ns.idx      = k;
+                ns.pitch    = pitch;
+                ns.sel      = s;
+                ns.startSec = MIDI_GetProjTimeFromPPQPos(tk, sp);
+                ns.endSec   = MIDI_GetProjTimeFromPPQPos(tk, ep);
+                g_noteSnap.push_back(ns);
+            }
         }
     }
+
+    LogMsg(("SnapshotNotes: captured " + std::to_string(g_noteSnap.size()) +
+            " notes on " + std::to_string(ntracks) + " tracks").c_str());
 }
 
 static void RestoreNotes()
 {
-    if (g_noteSnap.empty()) return;
+    if (g_noteSnap.empty()) {
+        LogMsg("RestoreNotes: nothing captured, skip");
+        return;
+    }
+
+    LogMsg(("RestoreNotes: restoring " + std::to_string(g_noteSnap.size()) +
+            " notes").c_str());
 
     std::vector<MediaItem_Take*> takes;
+    int failed = 0;
     for (size_t i = 0; i < g_noteSnap.size(); ++i) {
         NoteSnap& ns = g_noteSnap[i];
-        if (!ns.take) continue;
+        if (!ns.take) { ++failed; continue; }
         double sp = MIDI_GetPPQPosFromProjTime(ns.take, ns.startSec);
         double ep = MIDI_GetPPQPosFromProjTime(ns.take, ns.endSec);
         bool nosort = true;
-        MIDI_SetNote(ns.take, ns.idx, nullptr, nullptr, &sp, &ep,
-                     nullptr, nullptr, nullptr, &nosort);
+        bool ok = MIDI_SetNote(ns.take, ns.idx, nullptr, nullptr, &sp, &ep,
+                               nullptr, nullptr, nullptr, &nosort);
+        if (!ok) ++failed;
+
+        if (i == 0) {
+            char b[256];
+            double back = MIDI_GetProjTimeFromPPQPos(ns.take, sp);
+            sprintf_s(b,
+                      "  note0 idx=%d want=%.6f -> ppq=%.6f -> readback=%.6f ok=%d",
+                      ns.idx, ns.startSec, sp, back, ok ? 1 : 0);
+            LogMsg(b);
+        }
         if (std::find(takes.begin(), takes.end(), ns.take) == takes.end())
             takes.push_back(ns.take);
     }
     for (size_t i = 0; i < takes.size(); ++i) MIDI_Sort(takes[i]);
+    LogMsg(("RestoreNotes: failed=" + std::to_string(failed)).c_str());
     g_noteSnap.clear();
 }
 
