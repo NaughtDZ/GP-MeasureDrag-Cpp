@@ -46,6 +46,49 @@ static void LogMsg(const char* msg)
     }
 }
 
+static std::string W2A(const wchar_t* w)
+{
+    if (!w) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return "";
+    std::string s((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, &s[0], n, nullptr, nullptr);
+    while (!s.empty() && s.back() == '\0') s.pop_back();
+    return s;
+}
+
+static BOOL CALLBACK DumpEnumProc(HWND h, LPARAM lp)
+{
+    int depth = (int)lp;
+    wchar_t cls[256] = {0};
+    GetClassNameW(h, cls, 255);
+    RECT rc = {0};
+    GetWindowRect(h, &rc);
+    char b[600];
+    sprintf_s(b, "%*sHWND=%p cls='%s' rect=(%d,%d,%d,%d) vis=%d en=%d",
+              depth * 2, "", (void*)h, W2A(cls).c_str(),
+              (int)rc.left, (int)rc.top, (int)rc.right, (int)rc.bottom,
+              IsWindowVisible(h) ? 1 : 0, IsWindowEnabled(h) ? 1 : 0);
+    LogMsg(b);
+    if (depth < 5) EnumChildWindows(h, DumpEnumProc, depth + 1);
+    return TRUE;
+}
+
+static void DumpWindowTree()
+{
+    HWND main = GetMainHwnd();
+    LogMsg("--- window tree dump ---");
+    char b[256];
+    wchar_t cls[256] = {0};
+    if (main) GetClassNameW(main, cls, 255);
+    sprintf_s(b, "mainHWND=%p cls='%s'", (void*)main, W2A(cls).c_str());
+    LogMsg(b);
+    if (main) {
+        EnumChildWindows(main, DumpEnumProc, 1);
+    }
+    LogMsg("--- end window tree ---");
+}
+
 // ============================================================================
 //  Theme
 // ============================================================================
@@ -111,11 +154,27 @@ struct App {
 
     bool   dirty_undo = false;
 
+    int    mode = 0;   // 0 = 对音符, 1 = 对音频
+
     HFONT  font      = nullptr;
     HFONT  font_big  = nullptr;
     HFONT  font_small= nullptr;
 };
 static App A;
+
+// 0 = 对音符: the grid/BPM move, MIDI notes keep their wall-clock position.
+//              Use to fit the bar lines onto tempo-less MIDI.
+// 1 = 对音频: MIDI follows the new tempo, audio and markers stay put.
+//              Use to stretch MIDI onto a fixed audio reference.
+enum { MODE_NOTE = 0, MODE_AUDIO = 1 };
+
+struct NoteSnap {
+    MediaItem_Take* take = nullptr;
+    int    idx      = 0;
+    double startSec = 0.0;
+    double endSec   = 0.0;
+};
+static std::vector<NoteSnap> g_noteSnap;
 
 static HINSTANCE g_hInst  = nullptr;
 static HWND      g_hwnd   = nullptr;
@@ -558,6 +617,8 @@ static void PaintPanel(HDC dc, int W, int H)
     // ---------- info bar ----------
     FillRectC(dc, 0, H - INFO_H, W, H, COL_RULER);
     LineC(dc, 0, H - INFO_H, W, H - INFO_H, COL_RULER_SEP);
+    FillRectC(dc, 0, H - INFO_H, 7, H,
+              A.mode == MODE_NOTE ? COL_BAR_HL : COL_PLAYCUR);
 
     std::string info;
     {
@@ -569,19 +630,24 @@ static void PaintPanel(HDC dc, int W, int H)
             else break;
         }
         sprintf_s(b,
-                  "轨道: %.180s   |   小节: %d   |   BPM: %.3f   |   %d/%d   |   视口: %.2fs"
-                  "   |   [T]换轨 [F]同步主窗 [滚轮]缩放 [中键]平移",
+                  "[%s]  %.160s   |   小节 %d   |   BPM %.3f   |   %d/%d   |   视口 %.2fs"
+                  "   |   [M]模式 [T]换轨 [F]同步 [滚轮]缩放",
+                  A.mode == MODE_NOTE ? "对音符" : "对音频",
                   trName[0] ? trName : "(无)",
                   A.sel_measure > 0 ? A.sel_measure : MeasureAtTime(A.t0),
                   tm[idx].bpm, tm[idx].num, tm[idx].den, A.span);
         info = b;
     }
-    TextCStr(dc, 10, H - INFO_H + 8, info, COL_TEXT_DIM, A.font_small);
+    TextCStr(dc, 15, H - INFO_H + 8, info, COL_TEXT_DIM, A.font_small);
 }
 
 // ============================================================================
 //  Drag logic
 // ============================================================================
+
+static void   SnapshotNotes();
+static void   RestoreNotes();
+static double SnapTime(int x);
 
 // Re-anchor every tempo marker after `fromIdx` on its original QN, so that
 // changing the tempo of one segment does not shuffle the bars after it.
@@ -604,6 +670,8 @@ static void BeginBarDrag(int measure)
     A.drag_orig_t  = TimeMap2_QNToTime(nullptr, A.drag_qn);
     A.drag_target  = A.drag_orig_t;
     A.sel_measure  = measure;
+
+    if (A.mode == MODE_NOTE) SnapshotNotes();
 
     A.dirty_undo = true;
     Undo_BeginBlock();
@@ -651,11 +719,151 @@ static void ApplyBarDrag(double target)
 static void EndBarDrag()
 {
     A.dragging_bar = false;
+
+    // mode A: put every note back where it was in wall-clock time
+    if (A.mode == MODE_NOTE) RestoreNotes();
+
     if (A.dirty_undo) {
         A.dirty_undo = false;
-        Undo_EndBlock("GP: 拖动小节线调整拍速", -1);
+        Undo_EndBlock(A.mode == MODE_NOTE
+                      ? "GP: 拖动小节线对齐音符"
+                      : "GP: 拖动小节线对齐音频", -1);
     }
     UpdateArrange();
+}
+
+// ---- note pinning (mode A) -------------------------------------------------
+// In note mode the tempo change moves every MIDI note in wall-clock time. We
+// record where each note sat in seconds before the drag and rewrite its PPQ on
+// mouse-up, so after the drag the notes are exactly where they started and the
+// bar lines have moved onto them.
+
+static void SnapshotNotes()
+{
+    g_noteSnap.clear();
+    MediaTrack* tr = DisplayTrack();
+    if (!tr) return;
+
+    int nitems = CountTrackMediaItems(tr);
+    for (int i = 0; i < nitems; ++i) {
+        MediaItem* it = GetTrackMediaItem(tr, i);
+        MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
+        if (!tk) continue;
+        int notes = 0, cc = 0, sysex = 0;
+        if (!MIDI_CountEvts(tk, &notes, &cc, &sysex)) continue;
+        for (int k = 0; k < notes; ++k) {
+            bool s = false, mu = false;
+            double sp = 0.0, ep = 0.0;
+            int ch = 0, pitch = 0, vel = 0;
+            if (!MIDI_GetNote(tk, k, &s, &mu, &sp, &ep, &ch, &pitch, &vel)) continue;
+            NoteSnap ns;
+            ns.take     = tk;
+            ns.idx      = k;
+            ns.startSec = MIDI_GetProjTimeFromPPQPos(tk, sp);
+            ns.endSec   = MIDI_GetProjTimeFromPPQPos(tk, ep);
+            g_noteSnap.push_back(ns);
+        }
+    }
+}
+
+static void RestoreNotes()
+{
+    if (g_noteSnap.empty()) return;
+
+    std::vector<MediaItem_Take*> takes;
+    for (size_t i = 0; i < g_noteSnap.size(); ++i) {
+        NoteSnap& ns = g_noteSnap[i];
+        if (!ns.take) continue;
+        double sp = MIDI_GetPPQPosFromProjTime(ns.take, ns.startSec);
+        double ep = MIDI_GetPPQPosFromProjTime(ns.take, ns.endSec);
+        bool nosort = true;
+        MIDI_SetNote(ns.take, ns.idx, nullptr, nullptr, &sp, &ep,
+                     nullptr, nullptr, nullptr, &nosort);
+        if (std::find(takes.begin(), takes.end(), ns.take) == takes.end())
+            takes.push_back(ns.take);
+    }
+    for (size_t i = 0; i < takes.size(); ++i) MIDI_Sort(takes[i]);
+    g_noteSnap.clear();
+}
+
+// ---- snapping --------------------------------------------------------------
+// Priority: note head/tail (mode A only) > project marker > project grid.
+// Same order and the same 9 px tolerance as the Lua build.
+
+static double SnapTime(int x)
+{
+    double t = XToTime(x);
+    int vw = std::max(1, ViewW);
+    double secPerPx = A.span / (double)vw;
+    double tolT = 9.0 * secPerPx;
+
+    // 1) note heads / tails
+    if (A.mode == MODE_NOTE) {
+        double best = t, bd = tolT;
+        bool found = false;
+        MediaTrack* tr = DisplayTrack();
+        if (tr) {
+            int nitems = CountTrackMediaItems(tr);
+            for (int i = 0; i < nitems; ++i) {
+                MediaItem* it = GetTrackMediaItem(tr, i);
+                MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
+                if (!tk) continue;
+                int notes = 0, cc = 0, sysex = 0;
+                if (!MIDI_CountEvts(tk, &notes, &cc, &sysex)) continue;
+                for (int k = 0; k < notes; ++k) {
+                    bool s = false, mu = false;
+                    double sp = 0.0, ep = 0.0;
+                    int ch = 0, pitch = 0, vel = 0;
+                    if (!MIDI_GetNote(tk, k, &s, &mu, &sp, &ep, &ch, &pitch, &vel)) continue;
+                    double cand[2] = {
+                        MIDI_GetProjTimeFromPPQPos(tk, sp),
+                        MIDI_GetProjTimeFromPPQPos(tk, ep)
+                    };
+                    for (int q = 0; q < 2; ++q) {
+                        double d = std::fabs(cand[q] - t);
+                        if (d < bd) { bd = d; best = cand[q]; found = true; }
+                    }
+                }
+            }
+        }
+        if (found) return best;
+    }
+
+    // 2) project markers / regions
+    {
+        int nmarks = 0, nregions = 0;
+        CountProjectMarkers(nullptr, &nmarks, &nregions);
+        int total = nmarks + nregions;
+        double best = t, bd = tolT;
+        bool found = false;
+        for (int i = 0; i < total; ++i) {
+            bool isrgn = false;
+            double pos = 0.0, rgnend = 0.0;
+            const char* name = nullptr;
+            int idxnum = 0;
+            if (EnumProjectMarkers2(nullptr, i, &isrgn, &pos, &rgnend, &name, &idxnum) <= 0)
+                continue;
+            double d = std::fabs(pos - t);
+            if (d < bd) { bd = d; best = pos; found = true; }
+        }
+        if (found) return best;
+    }
+
+    // 3) project grid
+    {
+        double division = 0.0;
+        int swingmode = 0;
+        double swingamt = 0.0;
+        GetSetProjectGrid(nullptr, false, &division, &swingmode, &swingamt);
+        if (division > 0.0) {
+            double qn = TimeMap2_timeToQN(nullptr, t);
+            double snappedQN = std::floor(qn / division + 0.5) * division;
+            double st = TimeMap2_QNToTime(nullptr, snappedQN);
+            if (std::fabs(st - t) < tolT) return st;
+        }
+    }
+
+    return t;
 }
 
 // ============================================================================
@@ -801,7 +1009,7 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (A.dragging_bar) {
-            double target = XToTime(x);
+            double target = SnapTime(x);
             A.drag_target = target;
             ApplyBarDrag(target);
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -852,6 +1060,11 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) { ShowWindow(hwnd, SW_HIDE); g_visible = false; return 0; }
+        if (wp == 'M') {
+            A.mode = (A.mode == MODE_NOTE) ? MODE_AUDIO : MODE_NOTE;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (wp == 'F') {
             double a = 0, b = 0;
             GetSet_ArrangeView2(nullptr, false, 0, 0, &a, &b);
@@ -943,6 +1156,8 @@ static void CreatePanel()
             LogMsg(b);
         }
     }
+
+    DumpWindowTree();
 }
 
 static void TogglePanel()
