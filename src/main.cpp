@@ -15,6 +15,18 @@ static void ShowTestWindow()
                 L"GP-MeasureDrag", MB_OK | MB_ICONINFORMATION);
 }
 
+// custom_action 注册的 action 用 hookcommand2 回调
+// bool onAction(KbdSectionInfo *sec, int command, int val, int val2, int relmode, HWND hwnd)
+static bool HookCommand2(KbdSectionInfo* sec, int command, int val, int val2,
+                         int relmode, HWND hwnd)
+{
+    if (command == g_cmd_id) {
+        ShowTestWindow();
+        return true;
+    }
+    return false;
+}
+
 static bool HookCommand(int command, int flag)
 {
     if (command == g_cmd_id) {
@@ -23,6 +35,13 @@ static bool HookCommand(int command, int flag)
     }
     return false;
 }
+
+static custom_action_register_t g_action = {
+    0,                                  // main section
+    "GP_MEASUREDRAG_TOGGLE",            // unique id
+    "GP: Toggle MeasureDrag",           // action list name
+    nullptr
+};
 
 extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRY(
     REAPER_PLUGIN_HINSTANCE hInstance, reaper_plugin_info_t* rec)
@@ -36,16 +55,12 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRY(
 
     g_hInst = hInstance;
 
-    g_cmd_id = rec->Register("command_id", (void*)"GP_MEASUREDRAG_TOGGLE");
+    g_cmd_id = rec->Register("custom_action", &g_action);
     if (!g_cmd_id)
         return 0;
 
+    rec->Register("hookcommand2", (void*)HookCommand2);
     rec->Register("hookcommand", (void*)HookCommand);
-
-    static custom_action_register_t action = {
-        0, "GP_MEASUREDRAG_TOGGLE", "GP: Toggle MeasureDrag", nullptr
-    };
-    rec->Register("custom_action", &action);
 
     return 1;
 }
