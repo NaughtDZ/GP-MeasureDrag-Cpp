@@ -21,19 +21,19 @@ REAPER C++ 扩展版 **GP-MeasureDrag** —— 拖动小节线改拍速，目标
 build.bat
 ```
 
-产物：`build\GP-MeasureDrag.dll`
+产物：`build\reaper_gp_measuredrag.dll`
 
 脚本会自动调用 `vcvars64.bat`，编译参数：
 
 ```
-cl /LD /EHsc /O2 /std:c++17 /utf-8 /I sdk src\main.cpp /link /OUT:build\GP-MeasureDrag.dll user32.lib
+cl /LD /EHsc /O2 /std:c++17 /utf-8 /I sdk src\main.cpp /link /OUT:build\reaper_gp_measuredrag.dll user32.lib
 ```
 
 > `/utf-8` 是必须的：源码里有中文提示，不加的话 MSVC 会按 GBK 解析报错。
 
 ## 安装
 
-把 `build\GP-MeasureDrag.dll` 复制到：
+把 `build\reaper_gp_measuredrag.dll` 复制到：
 
 ```
 %APPDATA%\REAPER\UserPlugins\
@@ -78,3 +78,4 @@ C++ 版要解决 Lua 版做不到的事：
 ## License
 
 MIT
+
