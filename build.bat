@@ -14,7 +14,7 @@ if not exist build mkdir build
 
 cl /nologo /LD /EHsc /O2 /std:c++17 /utf-8 /I sdk ^
    src\main.cpp ^
-   /link /OUT:build\reaper_gp_measuredrag.dll user32.lib
+   /link /OUT:build\reaper_gp_measuredrag.dll user32.lib gdi32.lib
 if errorlevel 1 exit /b 1
 
 echo.

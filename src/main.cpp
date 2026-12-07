@@ -1,13 +1,33 @@
+// ============================================================================
+//  GP-MeasureDrag  --  REAPER extension (C++)
+//
+//  Drag a bar line and let REAPER re-solve the tempo, Guitar Pro 8 style.
+//
+//  Core semantic: dragging a bar line changes ONLY bar positions and tempo.
+//  MIDI note positions/durations and marker positions stay put in time.
+//  You are moving the grid to match the music, not dragging the music.
+//
+//  Build:  build.bat   (MSVC, /utf-8 required for the CJK strings)
+// ============================================================================
+
+#define NOMINMAX
 #include <windows.h>
+#include <windowsx.h>
+
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <vector>
+#include <algorithm>
+#include <cmath>
 
 #include "reaper_plugin.h"
 #define REAPERAPI_IMPLEMENT
 #include "reaper_plugin_functions.h"
 
-static HINSTANCE g_hInst = nullptr;
-static int g_cmd_id = 0;
+// ============================================================================
+//  Logging
+// ============================================================================
 
 static void LogMsg(const char* msg)
 {
@@ -26,19 +46,932 @@ static void LogMsg(const char* msg)
     }
 }
 
-static void ShowTestWindow()
+// ============================================================================
+//  Theme
+// ============================================================================
+
+static const COLORREF COL_BG       = RGB(24, 25, 28);
+static const COLORREF COL_RULER    = RGB(36, 38, 44);
+static const COLORREF COL_RULER_SEP= RGB(70, 74, 86);
+static const COLORREF COL_BEAT     = RGB(46, 48, 56);
+static const COLORREF COL_BAR      = RGB(92, 98, 112);
+static const COLORREF COL_BAR_SUB  = RGB(66, 70, 82);
+static const COLORREF COL_BAR_HL   = RGB(255, 170, 56);
+static const COLORREF COL_TEXT     = RGB(214, 218, 226);
+static const COLORREF COL_TEXT_DIM = RGB(124, 130, 144);
+static const COLORREF COL_MARKER   = RGB(120, 200, 255);
+static const COLORREF COL_EDITCUR  = RGB(255, 220, 80);
+static const COLORREF COL_PLAYCUR  = RGB(90, 230, 200);
+static const COLORREF COL_NOTE     = RGB(126, 200, 255);
+static const COLORREF COL_NOTE_SEL = RGB(255, 200, 90);
+static const COLORREF COL_WAVE     = RGB(92, 168, 226);
+static const COLORREF COL_TRACKBG  = RGB(29, 31, 36);
+static const COLORREF COL_GRIDTXT  = RGB(150, 156, 170);
+static const COLORREF COL_HANDLE   = RGB(255, 220, 80);
+
+static const int RULER_H = 36;   // bar-number ruler strip
+static const int INFO_H  = 28;   // bottom info strip
+static const int HANDLE_H = 14;  // grab handle at the very top
+
+// ============================================================================
+//  State
+// ============================================================================
+
+struct TempoPt {
+    double time = 0.0;    // project time (seconds)
+    double bpm  = 120.0;
+    double qn   = 0.0;    // quarter-note position of this marker
+    int    num  = 4;
+    int    den  = 4;
+    int    measure = 1;   // 1-based bar this marker acts from
+};
+
+struct App {
+    double t0   = 0.0;    // view start (seconds)
+    double span = 16.0;   // view length (seconds)
+
+    // bar-line drag
+    bool   dragging_bar = false;
+    int    drag_measure = 0;      // 1-based measure whose START line is dragged
+    double drag_orig_t  = 0.0;    // that line's time before the drag
+    double drag_target  = 0.0;
+    double drag_qn      = 0.0;    // QN of the dragged measure start (invariant)
+
+    // cursor drag
+    bool   dragging_cursor = false;
+    double cursor_t = 0.0;
+
+    int    sel_measure = 0;       // 1-based, highlighted bar
+    double hover_t = -1.0;
+    bool   playing = false;
+
+    bool   panning     = false;
+    int    pan_start_x = 0;
+    double pan_start_t0= 0.0;
+
+    bool   dirty_undo = false;
+
+    HFONT  font      = nullptr;
+    HFONT  font_big  = nullptr;
+    HFONT  font_small= nullptr;
+};
+static App A;
+
+static HINSTANCE g_hInst  = nullptr;
+static HWND      g_hwnd   = nullptr;
+static int       g_cmd_id = 0;
+static bool      g_visible= false;
+
+// ============================================================================
+//  Tempo map helpers
+// ============================================================================
+
+static std::vector<TempoPt> GetTempoMap()
 {
-    MessageBoxW(nullptr,
-                L"GP-MeasureDrag C++ extension is loaded.\n\n"
-                L"下一步会在这里打开真正的面板。",
-                L"GP-MeasureDrag", MB_OK | MB_ICONINFORMATION);
+    std::vector<TempoPt> v;
+    int n = CountTempoTimeSigMarkers(nullptr);
+    for (int i = 0; i < n; ++i) {
+        double time = 0.0, bpm = 0.0, beatpos = 0.0;
+        int mp = 0, num = 0, den = 0;
+        bool lin = false;
+        if (!GetTempoTimeSigMarker(nullptr, i, &time, &mp, &beatpos, &bpm, &num, &den, &lin))
+            continue;
+        if (num <= 0) num = 4;
+        if (den <= 0) den = 4;
+        if (bpm <= 0.0) bpm = 120.0;
+
+        TempoPt p;
+        p.time = time;
+        p.bpm  = bpm;
+        p.num  = num;
+        p.den  = den;
+        p.qn   = TimeMap2_timeToQN(nullptr, time);
+
+        if (mp > 0) {
+            p.measure = mp;
+        } else {
+            int m = 0, cml = 0, cden = 0;
+            double fb = 0.0;
+            TimeMap2_timeToBeats(nullptr, time, &m, &cml, &fb, &cden);
+            p.measure = m + 1;
+        }
+        v.push_back(p);
+    }
+
+    // Make sure something covers the project start.
+    if (v.empty() || v[0].time > 1e-6 || v[0].measure > 1) {
+        int num = 4, den = 4;
+        double bpm = 120.0;
+        TimeMap_GetTimeSigAtTime(nullptr, 0.0, &num, &den, &bpm);
+        if (num <= 0) num = 4;
+        if (den <= 0) den = 4;
+        if (bpm <= 0.0) bpm = 120.0;
+        TempoPt p;
+        p.time = 0.0;
+        p.bpm  = bpm;
+        p.num  = num;
+        p.den  = den;
+        p.measure = 1;
+        p.qn   = 0.0;
+        v.insert(v.begin(), p);
+    }
+
+    std::sort(v.begin(), v.end(),
+              [](const TempoPt& a, const TempoPt& b) { return a.time < b.time; });
+    return v;
 }
+
+// QN of the start of bar `m` (1-based).
+static double QNOfMeasure(const std::vector<TempoPt>& tm, int m)
+{
+    int idx = 0;
+    for (int i = 0; i < (int)tm.size(); ++i) {
+        if (tm[i].measure <= m) idx = i;
+        else break;
+    }
+    double qnPerBar = tm[idx].num * 4.0 / (double)tm[idx].den;
+    return tm[idx].qn + (double)(m - tm[idx].measure) * qnPerBar;
+}
+
+static double MeasureStartTime(const std::vector<TempoPt>& tm, int m)
+{
+    return TimeMap2_QNToTime(nullptr, QNOfMeasure(tm, m));
+}
+
+// 1-based bar index containing time t.
+static int MeasureAtTime(double t)
+{
+    int m = 0, cml = 0, cden = 0;
+    double fb = 0.0;
+    TimeMap2_timeToBeats(nullptr, t, &m, &cml, &fb, &cden);
+    return m + 1;
+}
+
+// ============================================================================
+//  View transform
+// ============================================================================
+
+static int ViewW, ViewH;
+
+static int TimeToX(double t)
+{
+    if (A.span <= 0.0) return 0;
+    return (int)std::lround((t - A.t0) / A.span * (double)ViewW);
+}
+
+static double XToTime(int x)
+{
+    return A.t0 + (double)x / (double)std::max(1, ViewW) * A.span;
+}
+
+// ============================================================================
+//  Drawing helpers
+// ============================================================================
+
+static void FillRectC(HDC dc, int l, int t, int r, int b, COLORREF c)
+{
+    RECT rc = { l, t, r, b };
+    HBRUSH br = CreateSolidBrush(c);
+    FillRect(dc, &rc, br);
+    DeleteObject(br);
+}
+
+static void LineC(HDC dc, int x1, int y1, int x2, int y2, COLORREF c, int w = 1)
+{
+    HPEN pen = CreatePen(PS_SOLID, w, c);
+    HGDIOBJ old = SelectObject(dc, pen);
+    MoveToEx(dc, x1, y1, nullptr);
+    LineTo(dc, x2, y2);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
+
+static void TextC(HDC dc, int x, int y, const wchar_t* s, COLORREF c, HFONT f)
+{
+    HGDIOBJ oldf = SelectObject(dc, f);
+    SetTextColor(dc, c);
+    SetBkMode(dc, TRANSPARENT);
+    TextOutW(dc, x, y, s, (int)wcslen(s));
+    SelectObject(dc, oldf);
+}
+
+static void TextCStr(HDC dc, int x, int y, const std::string& s, COLORREF c, HFONT f)
+{
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    if (n <= 0) return;
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
+    TextC(dc, x, y, w.c_str(), c, f);
+}
+
+// ============================================================================
+//  Track content
+// ============================================================================
+
+static MediaTrack* DisplayTrack()
+{
+    int sel = 0;
+    for (int i = 0; i < CountTracks(nullptr); ++i) {
+        MediaTrack* tr = GetTrack(nullptr, i);
+        if (!tr) continue;
+        if (GetMediaTrackInfo_Value(tr, "I_SELECTED") > 0.5) { sel = i; break; }
+    }
+    MediaTrack* tr = GetTrack(nullptr, sel);
+    if (!tr && CountTracks(nullptr) > 0) tr = GetTrack(nullptr, 0);
+    return tr;
+}
+
+static void DrawMidiContent(HDC dc, MediaTrack* tr, int top, int bot)
+{
+    int h = bot - top;
+    if (h < 8) return;
+
+    int    lo = 127, hi = 0;
+    int    nitems = CountTrackMediaItems(tr);
+    bool   any = false;
+
+    for (int i = 0; i < nitems; ++i) {
+        MediaItem* it = GetTrackMediaItem(tr, i);
+        MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
+        if (!tk) continue;
+        int notes = 0, cc = 0, sysex = 0;
+        if (!MIDI_CountEvts(tk, &notes, &cc, &sysex)) continue;
+        for (int k = 0; k < notes; ++k) {
+            bool s = false, mu = false;
+            double sp = 0.0, ep = 0.0;
+            int ch = 0, pitch = 0, vel = 0;
+            if (!MIDI_GetNote(tk, k, &s, &mu, &sp, &ep, &ch, &pitch, &vel)) continue;
+            lo = std::min(lo, pitch);
+            hi = std::max(hi, pitch);
+            any = true;
+        }
+    }
+    if (!any) return;
+    if (hi - lo < 11) { hi = std::min(127, lo + 11); }
+
+    int rowH = std::max(2, h / std::max(1, hi - lo + 1));
+
+    for (int i = 0; i < nitems; ++i) {
+        MediaItem* it = GetTrackMediaItem(tr, i);
+        MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
+        if (!tk) continue;
+        int notes = 0, cc = 0, sysex = 0;
+        if (!MIDI_CountEvts(tk, &notes, &cc, &sysex)) continue;
+
+        for (int k = 0; k < notes; ++k) {
+            bool s = false, mu = false;
+            double sp = 0.0, ep = 0.0;
+            int ch = 0, pitch = 0, vel = 0;
+            if (!MIDI_GetNote(tk, k, &s, &mu, &sp, &ep, &ch, &pitch, &vel)) continue;
+
+            double t1 = MIDI_GetProjTimeFromPPQPos(tk, sp);
+            double t2 = MIDI_GetProjTimeFromPPQPos(tk, ep);
+            if (t2 <= A.t0 || t1 >= A.t0 + A.span) continue;
+
+            int x1 = TimeToX(t1);
+            int x2 = TimeToX(t2);
+            if (x2 - x1 < 2) x2 = x1 + 2;
+
+            int y = bot - (int)((double)(pitch - lo) / (double)std::max(1, hi - lo + 1) * (double)h) - rowH;
+            FillRectC(dc, x1, y, x2, y + rowH, s ? COL_NOTE_SEL : COL_NOTE);
+        }
+    }
+}
+
+static void DrawAudioContent(HDC dc, MediaTrack* tr, int top, int bot)
+{
+    int h = bot - top;
+    if (h < 8) return;
+    int mid = (top + bot) / 2;
+
+    int nitems = CountTrackMediaItems(tr);
+    for (int i = 0; i < nitems; ++i) {
+        MediaItem* it = GetTrackMediaItem(tr, i);
+        MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
+        if (!tk) continue;
+
+        double pos = GetMediaItemInfo_Value(it, "D_POSITION");
+        double len = GetMediaItemInfo_Value(it, "D_LENGTH");
+        if (len <= 0.0) continue;
+
+        double s = std::max(pos, A.t0);
+        double e = std::min(pos + len, A.t0 + A.span);
+        if (e <= s) continue;
+
+        int x1 = std::max(0, TimeToX(s));
+        int x2 = std::min(ViewW, TimeToX(e));
+        int nspc = std::max(16, x2 - x1);
+        if (nspc > 4000) nspc = 4000;
+
+        std::vector<double> buf((size_t)nspc * 2, 0.0);
+        double rate = (double)nspc / std::max(1e-6, e - s);
+        int ret = GetMediaItemTake_Peaks(tk, rate, s, 1, nspc, 0, buf.data());
+        int cnt = ret & 0xFFFFF;
+        if (cnt <= 0) continue;
+        if (cnt > nspc) cnt = nspc;
+
+        for (int k = 0; k < cnt; ++k) {
+            double mx = buf[(size_t)k];
+            double mn = buf[(size_t)nspc + k];
+            int x = x1 + k;
+            int yTop = mid - (int)(mx * (h * 0.46));
+            int yBot = mid - (int)(mn * (h * 0.46));
+            if (yBot <= yTop) yBot = yTop + 1;
+            LineC(dc, x, yTop, x, yBot, COL_WAVE);
+        }
+    }
+}
+
+static bool TrackHasMidi(MediaTrack* tr)
+{
+    int nitems = CountTrackMediaItems(tr);
+    for (int i = 0; i < nitems; ++i) {
+        MediaItem* it = GetTrackMediaItem(tr, i);
+        MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
+        if (!tk) continue;
+        int notes = 0, cc = 0, sysex = 0;
+        if (MIDI_CountEvts(tk, &notes, &cc, &sysex) && notes > 0) return true;
+    }
+    return false;
+}
+
+// ============================================================================
+//  Main paint
+// ============================================================================
+
+static void PaintPanel(HDC dc, int W, int H)
+{
+    ViewW = W;
+    ViewH = H;
+
+    FillRectC(dc, 0, 0, W, H, COL_BG);
+
+    std::vector<TempoPt> tm = GetTempoMap();
+
+    int trackTop = RULER_H;
+    int trackBot = H - INFO_H;
+    if (trackBot <= trackTop) trackBot = trackTop + 1;
+
+    // ---------- track background ----------
+    FillRectC(dc, 0, trackTop, W, trackBot, COL_TRACKBG);
+
+    // ---------- beat + bar grid ----------
+    int mFirst = MeasureAtTime(A.t0) - 1;
+    if (mFirst < 1) mFirst = 1;
+    int mLast  = MeasureAtTime(A.t0 + A.span) + 1;
+
+    struct BarSpan { int m; double t; double nextT; int num; };
+    std::vector<BarSpan> bars;
+
+    for (int m = mFirst; m <= mLast; ++m) {
+        double t  = MeasureStartTime(tm, m);
+        double t2 = MeasureStartTime(tm, m + 1);
+        if (t2 <= t) continue;
+        if (t2 < A.t0 || t > A.t0 + A.span) continue;
+
+        // time signature in force at this bar
+        int idx = 0;
+        for (int i = 0; i < (int)tm.size(); ++i) {
+            if (tm[i].measure <= m) idx = i;
+            else break;
+        }
+        int num = tm[idx].num;
+
+        BarSpan bs;
+        bs.m = m; bs.t = t; bs.nextT = t2; bs.num = num;
+        bars.push_back(bs);
+
+        int x = TimeToX(t);
+        if (x < 0 || x > W) continue;
+
+        // beat lines
+        for (int b = 1; b < num; ++b) {
+            double bt = t + (t2 - t) * (double)b / (double)num;
+            int bx = TimeToX(bt);
+            if (bx < 0 || bx > W) continue;
+            LineC(dc, bx, trackTop, bx, trackBot, COL_BEAT);
+        }
+
+        // bar line
+        LineC(dc, x, trackTop, x, trackBot, COL_BAR);
+    }
+
+    // ---------- project markers ----------
+    int nmarks = 0, nregions = 0;
+    CountProjectMarkers(nullptr, &nmarks, &nregions);
+    int total = nmarks + nregions;
+    for (int i = 0; i < total; ++i) {
+        bool isrgn = false;
+        double pos = 0.0, rgnend = 0.0;
+        const char* name = nullptr;
+        int idxnum = 0;
+        int r = EnumProjectMarkers2(nullptr, i, &isrgn, &pos, &rgnend, &name, &idxnum);
+        if (r <= 0) continue;
+        if (pos < A.t0 || pos > A.t0 + A.span) continue;
+        int x = TimeToX(pos);
+        LineC(dc, x, RULER_H, x, trackBot, COL_MARKER);
+        if (name && name[0]) {
+            TextCStr(dc, x + 3, trackTop + 2, name, COL_MARKER, A.font_small);
+        }
+    }
+
+    // ---------- track content ----------
+    MediaTrack* tr = DisplayTrack();
+    char trName[256] = {0};
+    if (tr) GetTrackName(tr, trName, sizeof(trName));
+
+    if (tr) {
+        if (TrackHasMidi(tr)) DrawMidiContent(dc, tr, trackTop, trackBot);
+        else                  DrawAudioContent(dc, tr, trackTop, trackBot);
+    }
+
+    // ---------- ruler ----------
+    FillRectC(dc, 0, 0, W, RULER_H, COL_RULER);
+    LineC(dc, 0, RULER_H - 1, W, RULER_H - 1, COL_RULER_SEP);
+
+    for (size_t i = 0; i < bars.size(); ++i) {
+        int x = TimeToX(bars[i].t);
+        if (x < -40 || x > W) continue;
+        LineC(dc, x, RULER_H - 10, x, RULER_H - 1, COL_BAR);
+
+        wchar_t buf[32];
+        swprintf_s(buf, L"%d", bars[i].m);
+        TextC(dc, x + 3, 3, buf, COL_TEXT, A.font);
+
+        // current tempo under the bar number
+        int idx = 0;
+        for (int k = 0; k < (int)tm.size(); ++k) {
+            if (tm[k].measure <= bars[i].m) idx = k;
+            else break;
+        }
+        wchar_t tb[32];
+        swprintf_s(tb, L"%.1f", tm[idx].bpm);
+        TextC(dc, x + 3, 19, tb, COL_GRIDTXT, A.font_small);
+    }
+
+    // ---------- selected / hovered bar highlight ----------
+    if (A.sel_measure >= 1) {
+        double t1 = MeasureStartTime(tm, A.sel_measure);
+        double t2 = MeasureStartTime(tm, A.sel_measure + 1);
+        int x1 = TimeToX(t1), x2 = TimeToX(t2);
+        if (x2 > 0 && x1 < W) {
+            LineC(dc, x1, RULER_H, x1, trackBot, COL_BAR_HL, 2);
+            LineC(dc, x2, RULER_H, x2, trackBot, COL_BAR_HL, 1);
+        }
+    }
+
+    // ---------- drag preview ----------
+    if (A.dragging_bar) {
+        int x = TimeToX(A.drag_target);
+        LineC(dc, x, 0, x, trackBot, COL_BAR_HL, 3);
+    }
+
+    // ---------- edit cursor ----------
+    double cur = GetCursorPosition();
+    if (cur >= A.t0 && cur <= A.t0 + A.span) {
+        int x = TimeToX(cur);
+        LineC(dc, x, HANDLE_H, x, trackBot, COL_EDITCUR, 1);
+
+        // drag handle (triangle) at the top
+        POINT pts[3] = { { x - 6, 2 }, { x + 6, 2 }, { x, HANDLE_H - 2 } };
+        HBRUSH br = CreateSolidBrush(COL_HANDLE);
+        HPEN pen = CreatePen(PS_SOLID, 1, COL_HANDLE);
+        HGDIOBJ ob = SelectObject(dc, br);
+        HGDIOBJ op = SelectObject(dc, pen);
+        Polygon(dc, pts, 3);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(br);
+        DeleteObject(pen);
+    }
+
+    // ---------- play cursor ----------
+    double play = GetPlayPosition();
+    if (play >= A.t0 && play <= A.t0 + A.span) {
+        int x = TimeToX(play);
+        LineC(dc, x, HANDLE_H, x, trackBot, COL_PLAYCUR, 2);
+    }
+
+    // ---------- info bar ----------
+    FillRectC(dc, 0, H - INFO_H, W, H, COL_RULER);
+    LineC(dc, 0, H - INFO_H, W, H - INFO_H, COL_RULER_SEP);
+
+    std::string info;
+    {
+        char b[512];
+        int bpmBar = A.sel_measure > 0 ? A.sel_measure : MeasureAtTime(A.t0);
+        int idx = 0;
+        for (int i = 0; i < (int)tm.size(); ++i) {
+            if (tm[i].measure <= bpmBar) idx = i;
+            else break;
+        }
+        sprintf_s(b,
+                  "轨道: %.180s   |   小节: %d   |   BPM: %.3f   |   %d/%d   |   视口: %.2fs"
+                  "   |   [T]换轨 [F]同步主窗 [滚轮]缩放 [中键]平移",
+                  trName[0] ? trName : "(无)",
+                  A.sel_measure > 0 ? A.sel_measure : MeasureAtTime(A.t0),
+                  tm[idx].bpm, tm[idx].num, tm[idx].den, A.span);
+        info = b;
+    }
+    TextCStr(dc, 8, H - INFO_H + 6, info, COL_TEXT_DIM, A.font_small);
+}
+
+// ============================================================================
+//  Drag logic
+// ============================================================================
+
+// Re-anchor every tempo marker after `fromIdx` on its original QN, so that
+// changing the tempo of one segment does not shuffle the bars after it.
+static void RebuildMarkersByQN(const std::vector<TempoPt>& tm, int fromIdx)
+{
+    for (int i = fromIdx; i < (int)tm.size(); ++i) {
+        double t = TimeMap2_QNToTime(nullptr, tm[i].qn);
+        SetTempoTimeSigMarker(nullptr, i, t, -1, -1.0, tm[i].bpm,
+                              tm[i].num, tm[i].den, false);
+    }
+}
+
+static void BeginBarDrag(int measure)
+{
+    std::vector<TempoPt> tm = GetTempoMap();
+
+    A.dragging_bar = true;
+    A.drag_measure = measure;
+    A.drag_qn      = QNOfMeasure(tm, measure);
+    A.drag_orig_t  = TimeMap2_QNToTime(nullptr, A.drag_qn);
+    A.drag_target  = A.drag_orig_t;
+    A.sel_measure  = measure;
+
+    A.dirty_undo = true;
+    Undo_BeginBlock();
+}
+
+static void ApplyBarDrag(double target)
+{
+    std::vector<TempoPt> tm = GetTempoMap();
+
+    int measure = A.drag_measure;
+    double qnTarget = A.drag_qn;             // musical position must not move
+
+    // which tempo segment owns this bar start
+    int idx = 0;
+    for (int i = 0; i < (int)tm.size(); ++i) {
+        if (tm[i].measure <= measure) idx = i;
+        else break;
+    }
+
+    double tSeg = tm[idx].time;              // segment start time (fixed)
+    double qSeg = tm[idx].qn;                // segment start QN (fixed)
+
+    // clamp
+    double minGap = 0.05;
+    if (target < tSeg + minGap) target = tSeg + minGap;
+
+    // The QN distance from the segment start to the dragged bar start is fixed.
+    // Solve bpm so that QN distance / bpm * 60 == target - tSeg.
+    double qnDist = qnTarget - qSeg;
+    if (qnDist < 1e-6) qnDist = 1e-6;
+
+    double newBpm = qnDist * 60.0 / (target - tSeg);
+    if (newBpm < 1.0)   newBpm = 1.0;
+    if (newBpm > 960.0) newBpm = 960.0;
+
+    SetTempoTimeSigMarker(nullptr, idx, tSeg, -1, -1.0, newBpm,
+                          tm[idx].num, tm[idx].den, false);
+
+    // everything after this segment keeps its musical (QN) position
+    RebuildMarkersByQN(tm, idx + 1);
+
+    UpdateArrange();
+}
+
+static void EndBarDrag()
+{
+    A.dragging_bar = false;
+    if (A.dirty_undo) {
+        A.dirty_undo = false;
+        Undo_EndBlock("GP: 拖动小节线调整拍速", -1);
+    }
+    UpdateArrange();
+}
+
+// ============================================================================
+//  Hit testing
+// ============================================================================
+
+static int HitTestBarLine(int x, int tolerance)
+{
+    std::vector<TempoPt> tm = GetTempoMap();
+    int mFirst = MeasureAtTime(A.t0) - 1;
+    if (mFirst < 1) mFirst = 1;
+    int mLast = MeasureAtTime(A.t0 + A.span) + 1;
+
+    int best = -1, bestDist = tolerance + 1;
+    for (int m = mFirst; m <= mLast; ++m) {
+        double t = MeasureStartTime(tm, m);
+        int bx = TimeToX(t);
+        int d = std::abs(bx - x);
+        if (d <= tolerance && d < bestDist) { bestDist = d; best = m; }
+    }
+    return best;
+}
+
+static bool HitTestCursorHandle(int x, int y)
+{
+    if (y > HANDLE_H + 4) return false;
+    double cur = GetCursorPosition();
+    int cx = TimeToX(cur);
+    return std::abs(cx - x) <= 8;
+}
+
+// ============================================================================
+//  Window procedure
+// ============================================================================
+
+static void EnsureFonts()
+{
+    if (!A.font) {
+        A.font = CreateFontW(-17, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+                             L"Microsoft YaHei UI");
+    }
+    if (!A.font_big) {
+        A.font_big = CreateFontW(-22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+                                 L"Microsoft YaHei UI");
+    }
+    if (!A.font_small) {
+        A.font_small = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+                                   L"Microsoft YaHei UI");
+    }
+}
+
+static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_CREATE:
+        EnsureFonts();
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int W = rc.right - rc.left;
+        int H = rc.bottom - rc.top;
+        if (W < 4 || H < 4) { EndPaint(hwnd, &ps); return 0; }
+
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bmp = CreateCompatibleBitmap(dc, W, H);
+        HGDIOBJ oldb = SelectObject(mem, bmp);
+
+        PaintPanel(mem, W, H);
+
+        BitBlt(dc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
+
+        SelectObject(mem, oldb);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_LBUTTONDOWN: {
+        int x = GET_X_LPARAM(lp);
+        int y = GET_Y_LPARAM(lp);
+        SetCapture(hwnd);
+        SetFocus(hwnd);
+
+        if (HitTestCursorHandle(x, y)) {
+            A.dragging_cursor = true;
+            return 0;
+        }
+
+        int m = HitTestBarLine(x, 8);
+        if (m >= 0) {
+            BeginBarDrag(m);
+            return 0;
+        }
+
+        // plain click: move the edit cursor
+        SetEditCurPos(XToTime(x), true, false);
+        A.sel_measure = MeasureAtTime(XToTime(x));
+        return 0;
+    }
+
+    case WM_MOUSEMOVE: {
+        int x = GET_X_LPARAM(lp);
+        A.hover_t = XToTime(x);
+
+        if (A.panning) {
+            int vw = std::max(1, ViewW);
+            A.t0 = A.pan_start_t0 - (double)(x - A.pan_start_x) / (double)vw * A.span;
+            if (A.t0 < 0.0) A.t0 = 0.0;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+
+        if (A.dragging_cursor) {
+            SetEditCurPos(XToTime(x), true, false);
+            return 0;
+        }
+        if (A.dragging_bar) {
+            double target = XToTime(x);
+            A.drag_target = target;
+            ApplyBarDrag(target);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+
+        int m = HitTestBarLine(x, 8);
+        HCURSOR want = (m >= 0 || HitTestCursorHandle(x, GET_Y_LPARAM(lp)))
+                       ? LoadCursor(nullptr, IDC_SIZEWE)
+                       : LoadCursor(nullptr, IDC_ARROW);
+        SetCursor(want);
+        return 0;
+    }
+
+    case WM_LBUTTONUP:
+        if (A.dragging_bar)      EndBarDrag();
+        if (A.dragging_cursor)   A.dragging_cursor = false;
+        ReleaseCapture();
+        return 0;
+
+    case WM_MOUSEWHEEL: {
+        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        ScreenToClient(hwnd, &pt);
+        double at = XToTime(pt.x);
+        double factor = (delta > 0) ? 0.85 : 1.0 / 0.85;
+        double newSpan = A.span * factor;
+        if (newSpan < 0.05) newSpan = 0.05;
+        if (newSpan > 600.0) newSpan = 600.0;
+        A.t0 = at - (at - A.t0) * (newSpan / A.span);
+        A.span = newSpan;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_MBUTTONDOWN: {
+        A.panning = true;
+        A.pan_start_x = GET_X_LPARAM(lp);
+        A.pan_start_t0 = A.t0;
+        SetCapture(hwnd);
+        return 0;
+    }
+
+    case WM_MBUTTONUP:
+        A.panning = false;
+        ReleaseCapture();
+        return 0;
+
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) { ShowWindow(hwnd, SW_HIDE); g_visible = false; return 0; }
+        if (wp == 'F') {
+            double a = 0, b = 0;
+            GetSet_ArrangeView2(nullptr, false, 0, 0, &a, &b);
+            if (b > a) { A.t0 = a; A.span = b - a; InvalidateRect(hwnd, nullptr, FALSE); }
+            return 0;
+        }
+        if (wp == 'T') {
+            int n = CountTracks(nullptr);
+            if (n > 0) {
+                int cur = 0;
+                for (int i = 0; i < n; ++i) {
+                    MediaTrack* tr = GetTrack(nullptr, i);
+                    if (tr && GetMediaTrackInfo_Value(tr, "I_SELECTED") > 0.5) { cur = i; break; }
+                }
+                int next = (cur + 1) % n;
+                for (int i = 0; i < n; ++i)
+                    SetMediaTrackInfo_Value(GetTrack(nullptr, i), "I_SELECTED", i == next ? 1 : 0);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        return 0;
+
+    case WM_CLOSE:
+        ShowWindow(hwnd, SW_HIDE);
+        g_visible = false;
+        return 0;
+
+    case WM_DESTROY:
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// ============================================================================
+//  Panel lifetime
+// ============================================================================
+
+static void CreatePanel()
+{
+    if (g_hwnd) return;
+
+    WNDCLASSEXW wc = {0};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = PanelProc;
+    wc.hInstance = g_hInst;
+    wc.lpszClassName = L"GPMeasureDragPanel";
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    RegisterClassExW(&wc);
+
+    double a = 0.0, b = 0.0;
+    GetSet_ArrangeView2(nullptr, false, 0, 0, &a, &b);
+    if (b > a) { A.t0 = a; A.span = b - a; }
+    if (A.span <= 0.0) A.span = 16.0;
+
+    g_hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        L"GPMeasureDragPanel",
+        L"GP-MeasureDrag  --  拖动小节线重算拍速",
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+        120, 120, 1280, 480,
+        nullptr, nullptr, g_hInst, nullptr);
+
+    if (!g_hwnd) {
+        LogMsg("FAIL: CreateWindowEx");
+        return;
+    }
+    ShowWindow(g_hwnd, SW_SHOW);
+    g_visible = true;
+
+    // one-shot diagnostics so a bad tempo map is obvious from the log
+    {
+        std::vector<TempoPt> tm = GetTempoMap();
+        char b[256];
+        sprintf_s(b, "view t0=%.4f span=%.4f  tempoMarkers=%d  measureAt(0)=%d",
+                  A.t0, A.span, (int)tm.size(), MeasureAtTime(0.0));
+        LogMsg(b);
+        for (int i = 0; i < (int)tm.size() && i < 8; ++i) {
+            sprintf_s(b, "  marker %d: t=%.4f bpm=%.3f %d/%d measure=%d qn=%.4f",
+                      i, tm[i].time, tm[i].bpm, tm[i].num, tm[i].den,
+                      tm[i].measure, tm[i].qn);
+            LogMsg(b);
+        }
+        for (int m = 1; m <= 5; ++m) {
+            sprintf_s(b, "  bar %d -> t=%.4f", m, MeasureStartTime(tm, m));
+            LogMsg(b);
+        }
+    }
+}
+
+static void TogglePanel()
+{
+    if (!g_hwnd) {
+        CreatePanel();
+        return;
+    }
+    if (g_visible) {
+        ShowWindow(g_hwnd, SW_HIDE);
+        g_visible = false;
+    } else {
+        ShowWindow(g_hwnd, SW_SHOW);
+        SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        g_visible = true;
+    }
+}
+
+// ============================================================================
+//  Timer
+// ============================================================================
+
+static void TimerProc()
+{
+    if (!g_hwnd || !g_visible) return;
+    if (!IsWindowVisible(g_hwnd)) return;
+
+    int ps = GetPlayState();
+    bool nowPlaying = (ps & 1) != 0;
+
+    // repaint while playing (cursor moves) or while dragging
+    if (nowPlaying || A.playing || A.dragging_bar || A.dragging_cursor) {
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+    A.playing = nowPlaying;
+}
+
+// ============================================================================
+//  Hooks
+// ============================================================================
 
 static bool HookCommand2(KbdSectionInfo* sec, int command, int val, int val2,
                          int relmode, HWND hwnd)
 {
     if (command == g_cmd_id) {
-        ShowTestWindow();
+        TogglePanel();
         return true;
     }
     return false;
@@ -47,7 +980,7 @@ static bool HookCommand2(KbdSectionInfo* sec, int command, int val, int val2,
 static bool HookCommand(int command, int flag)
 {
     if (command == g_cmd_id) {
-        ShowTestWindow();
+        TogglePanel();
         return true;
     }
     return false;
@@ -60,53 +993,37 @@ static custom_action_register_t g_action = {
     nullptr
 };
 
+// ============================================================================
+//  Entry point
+// ============================================================================
+
 extern "C" REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     REAPER_PLUGIN_HINSTANCE hInstance, reaper_plugin_info_t* rec)
 {
-    LogMsg("--- entry called ---");
+    if (!rec) return 0;
+    if (rec->caller_version != REAPER_PLUGIN_VERSION) return 0;
 
-    if (!rec) {
-        LogMsg("FAIL: rec is null");
+    if (REAPERAPI_LoadAPI(rec->GetFunc) != 0) {
+        LogMsg("FAIL: REAPERAPI_LoadAPI");
         return 0;
     }
-    LogMsg(("rec->caller_version = " + std::to_string(rec->caller_version)).c_str());
-    LogMsg(("REAPER_PLUGIN_VERSION = " + std::to_string(REAPER_PLUGIN_VERSION)).c_str());
-
-    if (rec->caller_version != REAPER_PLUGIN_VERSION) {
-        LogMsg("FAIL: caller_version mismatch");
+    if (!CountTracks || !GetTrack || !SetTempoTimeSigMarker) {
+        LogMsg("FAIL: core API missing");
         return 0;
     }
-
-    // NOTE: REAPERAPI_LoadAPI returns 0 on SUCCESS, and the number of
-    // functions it could not resolve otherwise.
-    {
-        int failcnt = REAPERAPI_LoadAPI(rec->GetFunc);
-        LogMsg(("REAPERAPI_LoadAPI failures = " + std::to_string(failcnt)).c_str());
-        if (failcnt != 0) {
-            LogMsg("WARN: some APIs were not resolved, continuing anyway");
-        }
-    }
-    LogMsg("OK: API loaded");
-
-    // Sanity check the handful of core APIs we truly depend on.
-    if (!CountTracks || !GetTrack) {
-        LogMsg("FAIL: core API pointers are null");
-        return 0;
-    }
-    LogMsg("OK: core API present");
 
     g_hInst = hInstance;
 
     g_cmd_id = rec->Register("custom_action", &g_action);
-    LogMsg(("custom_action returned = " + std::to_string(g_cmd_id)).c_str());
     if (!g_cmd_id) {
         LogMsg("FAIL: custom_action register");
         return 0;
     }
 
     rec->Register("hookcommand2", (void*)HookCommand2);
-    rec->Register("hookcommand", (void*)HookCommand);
+    rec->Register("hookcommand",  (void*)HookCommand);
+    plugin_register("timer", (void*)TimerProc);
 
-    LogMsg("OK: init done");
+    LogMsg("OK: GP-MeasureDrag loaded");
     return 1;
 }
