@@ -133,6 +133,13 @@ struct TempoPt {
     int    measure = 1;   // 1-based bar this marker acts from
 };
 
+struct AfterMarker {
+    double qn  = 0.0;
+    double bpm = 120.0;
+    int    num = 4;
+    int    den = 4;
+};
+
 struct App {
     double t0   = 0.0;    // view start (seconds)
     double span = 16.0;   // view length (seconds)
@@ -143,6 +150,20 @@ struct App {
     double drag_orig_t  = 0.0;    // that line's time before the drag
     double drag_target  = 0.0;
     double drag_qn      = 0.0;    // QN of the dragged measure start (invariant)
+
+    // segment STRICTLY BEFORE the dragged bar (this is what gets re-timed)
+    int    drag_seg_idx  = -1;
+    double drag_seg_time = 0.0;
+    double drag_seg_qn   = 0.0;
+    int    drag_num      = 4;
+    int    drag_den      = 4;
+    double drag_bpm_seg  = 120.0;
+
+    // the anchor marker sitting ON the dragged bar; it moves with the drag
+    double drag_anchor_t = 0.0;
+
+    // tempo markers that used to follow the dragged bar, by musical position
+    std::vector<AfterMarker> after;
 
     // cursor drag
     bool   dragging_cursor = false;
@@ -747,23 +768,12 @@ static void   RestoreNotes();
 static double SnapTime(int x);
 static void   ResetSnap();
 
-// Re-anchor every tempo marker after `fromIdx` on its original QN, so that
-// changing the tempo of one segment does not shuffle the bars after it.
-static void RebuildMarkersByQN(const std::vector<TempoPt>& tm, int fromIdx)
-{
-    for (int i = fromIdx; i < (int)tm.size(); ++i) {
-        double t = TimeMap2_QNToTime(nullptr, tm[i].qn);
-        SetTempoTimeSigMarker(nullptr, i, t, -1, -1.0, tm[i].bpm,
-                              tm[i].num, tm[i].den, false);
-    }
-}
-
 // Make sure a real tempo marker sits exactly on the start of `measure`.
 //
 // Dragging a bar line only re-times the segment BEFORE that bar, so without a
-// marker on the bar itself nothing is written to the tempo map and the next
-// bar keeps the old tempo. Lua build did the same: insert a marker equal to
-// the previous tempo at the drag point, then change the previous tempo.
+// marker on the bar itself nothing is written to the tempo map and the next bar
+// keeps the old tempo. Lua build did the same: insert a marker equal to the
+// previous tempo at the drag point, then change the previous tempo.
 static void EnsureMarkerAtMeasure(int measure, const std::vector<TempoPt>& tm)
 {
     double t = MeasureStartTime(tm, measure);
@@ -780,8 +790,8 @@ static void EnsureMarkerAtMeasure(int measure, const std::vector<TempoPt>& tm)
 
     int idx = 0;
     for (int i = 0; i < (int)tm.size(); ++i) {
-        if (tm[i].measure <= measure) idx = i;
-        else break;
+        if (tm[i].measure < measure) idx = i;
+        else if (tm[i].measure > measure) break;
     }
 
     SetTempoTimeSigMarker(nullptr, -1, t, -1, -1.0, tm[idx].bpm,
@@ -793,68 +803,121 @@ static void BeginBarDrag(int measure)
 {
     std::vector<TempoPt> tm = GetTempoMap();
 
-    A.dragging_bar = true;
-    A.drag_measure = measure;
-    A.drag_qn      = QNOfMeasure(tm, measure);
-    A.drag_orig_t  = TimeMap2_QNToTime(nullptr, A.drag_qn);
-    A.drag_target  = A.drag_orig_t;
-    A.sel_measure  = measure;
+    A.dragging_bar  = true;
+    A.drag_measure  = measure;
+    A.drag_qn       = QNOfMeasure(tm, measure);
+    A.drag_orig_t   = TimeMap2_QNToTime(nullptr, A.drag_qn);
+    A.drag_target   = A.drag_orig_t;
+    A.drag_anchor_t = A.drag_orig_t;
+    A.sel_measure   = measure;
     ResetSnap();
+
+    // The segment that gets re-timed is the marker STRICTLY BEFORE this bar.
+    // Using "measure <= measure" here would pick up the anchor marker we are
+    // about to insert on the bar itself, making the segment length zero and
+    // driving the solved BPM into the floor value.
+    int idx = -1;
+    for (int i = 0; i < (int)tm.size(); ++i) {
+        if (tm[i].measure < measure) idx = i;
+        else if (tm[i].measure > measure) break;
+    }
+    if (idx >= 0) {
+        A.drag_seg_idx  = idx;
+        A.drag_seg_time = tm[idx].time;
+        A.drag_seg_qn   = tm[idx].qn;
+        A.drag_num      = tm[idx].num;
+        A.drag_den      = tm[idx].den;
+        A.drag_bpm_seg  = tm[idx].bpm;
+    } else {
+        A.drag_seg_idx  = -1;
+        A.drag_seg_time = 0.0;
+        A.drag_seg_qn   = 0.0;
+        A.drag_num      = 4;
+        A.drag_den      = 4;
+        A.drag_bpm_seg  = Master_GetTempo();
+    }
+
+    // remember every marker that used to follow the dragged bar, by QN
+    A.after.clear();
+    for (int i = 0; i < (int)tm.size(); ++i) {
+        if (tm[i].time > A.drag_orig_t + 1e-6) {
+            AfterMarker am;
+            am.qn  = tm[i].qn;
+            am.bpm = tm[i].bpm;
+            am.num = tm[i].num;
+            am.den = tm[i].den;
+            A.after.push_back(am);
+        }
+    }
 
     A.dirty_undo = true;
     Undo_BeginBlock();
 
-    // Guarantee a tempo marker on the dragged bar so the edit actually lands in
-    // the tempo map instead of silently stretching the previous segment.
     EnsureMarkerAtMeasure(measure, tm);
 
     {
-        char b[128];
-        sprintf_s(b, "BeginBarDrag: measure=%d mode=%d", measure, A.mode);
+        char b[224];
+        sprintf_s(b,
+                  "BeginBarDrag: measure=%d mode=%d seg=%d segT=%.4f qnDist=%.3f"
+                  " bpmSeg=%.3f after=%d",
+                  measure, A.mode, A.drag_seg_idx, A.drag_seg_time,
+                  A.drag_qn - A.drag_seg_qn, A.drag_bpm_seg, (int)A.after.size());
         LogMsg(b);
     }
 
-    // snapshot notes AFTER the marker insert: that call does not move notes,
-    // but keep the ordering obvious.
     if (A.mode == MODE_NOTE) SnapshotNotes();
 }
 
 static void ApplyBarDrag(double target)
 {
-    std::vector<TempoPt> tm = GetTempoMap();
+    double tSeg     = A.drag_seg_time;
+    double qSeg     = A.drag_seg_qn;
+    double qnTarget = A.drag_qn;
 
-    int measure = A.drag_measure;
-    double qnTarget = A.drag_qn;             // musical position must not move
+    if (target < tSeg + 0.02) target = tSeg + 0.02;
 
-    // which tempo segment owns this bar start
-    int idx = 0;
-    for (int i = 0; i < (int)tm.size(); ++i) {
-        if (tm[i].measure <= measure) idx = i;
-        else break;
-    }
-
-    double tSeg = tm[idx].time;              // segment start time (fixed)
-    double qSeg = tm[idx].qn;                // segment start QN (fixed)
-
-    // clamp
-    double minGap = 0.05;
-    if (target < tSeg + minGap) target = tSeg + minGap;
-
-    // The QN distance from the segment start to the dragged bar start is fixed.
-    // Solve bpm so that QN distance / bpm * 60 == target - tSeg.
     double qnDist = qnTarget - qSeg;
-    if (qnDist < 1e-6) qnDist = 1e-6;
+    if (qnDist < 1e-6) return;               // nothing sensible to solve
 
+    // The QN distance from the segment start to the dragged bar is fixed.
+    // Solve bpm so that qnDist / bpm * 60 == target - tSeg.
     double newBpm = qnDist * 60.0 / (target - tSeg);
     if (newBpm < 1.0)   newBpm = 1.0;
-    if (newBpm > 960.0) newBpm = 960.0;
+    if (newBpm > 1000.0) newBpm = 1000.0;
 
-    SetTempoTimeSigMarker(nullptr, idx, tSeg, -1, -1.0, newBpm,
-                          tm[idx].num, tm[idx].den, false);
+    if (A.drag_seg_idx >= 0) {
+        SetTempoTimeSigMarker(nullptr, A.drag_seg_idx, tSeg, -1, -1.0,
+                              newBpm, A.drag_num, A.drag_den, false);
+    } else {
+        SetTempoTimeSigMarker(nullptr, -1, 0.0, -1, -1.0,
+                              newBpm, A.drag_num, A.drag_den, false);
+    }
 
-    // everything after this segment keeps its musical (QN) position
-    RebuildMarkersByQN(tm, idx + 1);
+    // Drop everything after the re-timed segment: the anchor plus every marker
+    // that used to follow. They are rebuilt below from their musical position.
+    for (int i = CountTempoTimeSigMarkers(nullptr) - 1; i >= 0; --i) {
+        double mt = 0.0, bp = 0.0, bpm = 0.0;
+        int mp = 0, num = 0, den = 0;
+        bool lin = false;
+        if (!GetTempoTimeSigMarker(nullptr, i, &mt, &mp, &bp, &bpm, &num, &den, &lin))
+            continue;
+        if (mt > tSeg + 1e-6) DeleteTempoTimeSigMarker(nullptr, i);
+    }
 
+    // anchor: the bar keeps the tempo it had before the drag
+    double anchorT = TimeMap2_QNToTime(nullptr, qnTarget);
+    SetTempoTimeSigMarker(nullptr, -1, anchorT, -1, -1.0,
+                          A.drag_bpm_seg, A.drag_num, A.drag_den, false);
+
+    // everything that used to follow, at its original musical position
+    for (size_t i = 0; i < A.after.size(); ++i) {
+        double t = TimeMap2_QNToTime(nullptr, A.after[i].qn);
+        SetTempoTimeSigMarker(nullptr, -1, t, -1, -1.0,
+                              A.after[i].bpm, A.after[i].num, A.after[i].den, false);
+    }
+
+    A.drag_anchor_t = anchorT;
+    A.drag_target   = target;
     UpdateArrange();
 }
 
