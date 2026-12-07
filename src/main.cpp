@@ -1023,6 +1023,19 @@ static bool RestoreTakeFast(MediaItem_Take* take)
     std::vector<char> buf((size_t)sz);
     if (!MIDI_GetAllEvts(take, buf.data(), &sz) || sz <= 0) return false;
 
+    // Dump the first bytes once so the real buffer layout can be read off the
+    // log instead of guessed from the SDK comment.
+    {
+        int n = sz < 64 ? sz : 64;
+        std::string hex;
+        char t[8];
+        for (int i = 0; i < n; ++i) {
+            sprintf_s(t, "%02X ", (unsigned char)buf[(size_t)i]);
+            hex += t;
+        }
+        LogMsg(("  evts: sz=" + std::to_string(sz) + " head=" + hex).c_str());
+    }
+
     struct Ev { int off; char flag; std::vector<char> msg; };
     std::vector<Ev> evs;
     evs.reserve(4096);
@@ -1310,6 +1323,12 @@ static double SnapTime(int x)
     {
         double sg = SnapToGrid(nullptr, t);
         if (std::fabs(sg - t) < tolT) {
+            if (g_snapKind != 3) {
+                char b[192];
+                sprintf_s(b, "  snap: grid t=%.6f -> sg=%.6f d=%.6f tolT=%.6f",
+                          t, sg, sg - t, tolT);
+                LogMsg(b);
+            }
             g_snapKind = 3; g_snapT = sg; g_snapX = x; g_snapWhat = "网格";
             return sg;
         }
