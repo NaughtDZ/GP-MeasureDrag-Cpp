@@ -1019,9 +1019,19 @@ static void SnapshotNotes()
 static bool RestoreTakeFast(MediaItem_Take* take)
 {
     int sz = 0;
-    if (!MIDI_GetAllEvts(take, nullptr, &sz) || sz <= 0) return false;
+    // NeedBig convention: the first call with a null buffer only fills in the
+    // required size and returns false. Treating that as an error was why the
+    // whole fast path never ran.
+    MIDI_GetAllEvts(take, nullptr, &sz);
+    if (sz <= 0) {
+        LogMsg("  MIDI_GetAllEvts: empty buffer");
+        return false;
+    }
     std::vector<char> buf((size_t)sz);
-    if (!MIDI_GetAllEvts(take, buf.data(), &sz) || sz <= 0) return false;
+    if (!MIDI_GetAllEvts(take, buf.data(), &sz) || sz <= 0) {
+        LogMsg("  MIDI_GetAllEvts: second call failed");
+        return false;
+    }
 
     // Dump the first bytes once so the real buffer layout can be read off the
     // log instead of guessed from the SDK comment.
@@ -1316,21 +1326,21 @@ static double SnapTime(int x)
         }
     }
 
-    // 3) project grid — ask REAPER itself. The display grid and the snap grid
-    // can be two different settings, and GetSetProjectGrid only reports one of
-    // them, so deriving the step from it kept landing on grid lines that were
-    // not actually active. SnapToGrid uses whatever is really enabled.
+    // 3) project grid — same formulation as the Lua build, which is known to
+    // line up with the arrange grid: division is used directly as the QN step.
     {
-        double sg = SnapToGrid(nullptr, t);
-        if (std::fabs(sg - t) < tolT) {
-            if (g_snapKind != 3) {
-                char b[192];
-                sprintf_s(b, "  snap: grid t=%.6f -> sg=%.6f d=%.6f tolT=%.6f",
-                          t, sg, sg - t, tolT);
-                LogMsg(b);
+        double division = 0.0;
+        int swingmode = 0;
+        double swingamt = 0.0;
+        GetSetProjectGrid(nullptr, false, &division, &swingmode, &swingamt);
+        if (division > 1e-6) {
+            double qn = TimeMap2_timeToQN(nullptr, t);
+            double sq = std::floor(qn / division + 0.5) * division;
+            double st = TimeMap2_QNToTime(nullptr, sq);
+            if (std::fabs(st - t) < tolT) {
+                g_snapKind = 3; g_snapT = st; g_snapX = x; g_snapWhat = "网格";
+                return st;
             }
-            g_snapKind = 3; g_snapT = sg; g_snapX = x; g_snapWhat = "网格";
-            return sg;
         }
     }
 
