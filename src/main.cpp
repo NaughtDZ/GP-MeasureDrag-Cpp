@@ -69,9 +69,9 @@ static const COLORREF COL_TRACKBG  = RGB(29, 31, 36);
 static const COLORREF COL_GRIDTXT  = RGB(150, 156, 170);
 static const COLORREF COL_HANDLE   = RGB(255, 220, 80);
 
-static const int RULER_H = 36;   // bar-number ruler strip
-static const int INFO_H  = 28;   // bottom info strip
-static const int HANDLE_H = 14;  // grab handle at the very top
+static const int RULER_H = 48;   // bar-number ruler strip
+static const int INFO_H  = 34;   // bottom info strip
+static const int HANDLE_H = 16;  // grab handle at the very top
 
 // ============================================================================
 //  State
@@ -147,9 +147,11 @@ static std::vector<TempoPt> GetTempoMap()
         p.den  = den;
         p.qn   = TimeMap2_timeToQN(nullptr, time);
 
-        if (mp > 0) {
-            p.measure = mp;
-        } else {
+        if (mp > 0) { /* measurepos is 0-based; ignore, derive from time instead */ }
+        {
+            // measurepos from GetTempoTimeSigMarker is 0-based and, for a marker
+            // that sits inside a bar, does not mean "start of that bar". Deriving
+            // the bar index from the marker time is unambiguous.
             int m = 0, cml = 0, cden = 0;
             double fb = 0.0;
             TimeMap2_timeToBeats(nullptr, time, &m, &cml, &fb, &cden);
@@ -419,6 +421,7 @@ static void PaintPanel(HDC dc, int W, int H)
     int mFirst = MeasureAtTime(A.t0) - 1;
     if (mFirst < 1) mFirst = 1;
     int mLast  = MeasureAtTime(A.t0 + A.span) + 1;
+    if (mLast - mFirst > 4000) mLast = mFirst + 4000;   // defensive cap
 
     struct BarSpan { int m; double t; double nextT; int num; };
     std::vector<BarSpan> bars;
@@ -496,7 +499,7 @@ static void PaintPanel(HDC dc, int W, int H)
 
         wchar_t buf[32];
         swprintf_s(buf, L"%d", bars[i].m);
-        TextC(dc, x + 3, 3, buf, COL_TEXT, A.font);
+        TextC(dc, x + 4, 2, buf, COL_TEXT, A.font);
 
         // current tempo under the bar number
         int idx = 0;
@@ -506,7 +509,7 @@ static void PaintPanel(HDC dc, int W, int H)
         }
         wchar_t tb[32];
         swprintf_s(tb, L"%.1f", tm[idx].bpm);
-        TextC(dc, x + 3, 19, tb, COL_GRIDTXT, A.font_small);
+        TextC(dc, x + 4, 26, tb, COL_GRIDTXT, A.font_small);
     }
 
     // ---------- selected / hovered bar highlight ----------
@@ -573,7 +576,7 @@ static void PaintPanel(HDC dc, int W, int H)
                   tm[idx].bpm, tm[idx].num, tm[idx].den, A.span);
         info = b;
     }
-    TextCStr(dc, 8, H - INFO_H + 6, info, COL_TEXT_DIM, A.font_small);
+    TextCStr(dc, 10, H - INFO_H + 8, info, COL_TEXT_DIM, A.font_small);
 }
 
 // ============================================================================
@@ -691,19 +694,19 @@ static bool HitTestCursorHandle(int x, int y)
 static void EnsureFonts()
 {
     if (!A.font) {
-        A.font = CreateFontW(-17, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        A.font = CreateFontW(-21, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
                              L"Microsoft YaHei UI");
     }
     if (!A.font_big) {
-        A.font_big = CreateFontW(-22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        A.font_big = CreateFontW(-27, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
                                  L"Microsoft YaHei UI");
     }
     if (!A.font_small) {
-        A.font_small = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        A.font_small = CreateFontW(-17, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
                                    L"Microsoft YaHei UI");
@@ -716,6 +719,18 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CREATE:
         EnsureFonts();
         return 0;
+
+    case WM_SIZE:
+        // force a full repaint of the new client area
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* mm = (MINMAXINFO*)lp;
+        mm->ptMinTrackSize.x = 480;
+        mm->ptMinTrackSize.y = 220;
+        return 0;
+    }
 
     case WM_ERASEBKGND:
         return 1;
@@ -881,6 +896,9 @@ static void CreatePanel()
 
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
+    // CS_HREDRAW|CS_VREDRAW: without these, resizing only invalidates the newly
+    // exposed strip and the old frame stays behind (the "smearing" bug).
+    wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = PanelProc;
     wc.hInstance = g_hInst;
     wc.lpszClassName = L"GPMeasureDragPanel";
