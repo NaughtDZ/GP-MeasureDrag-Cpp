@@ -758,6 +758,37 @@ static void RebuildMarkersByQN(const std::vector<TempoPt>& tm, int fromIdx)
     }
 }
 
+// Make sure a real tempo marker sits exactly on the start of `measure`.
+//
+// Dragging a bar line only re-times the segment BEFORE that bar, so without a
+// marker on the bar itself nothing is written to the tempo map and the next
+// bar keeps the old tempo. Lua build did the same: insert a marker equal to
+// the previous tempo at the drag point, then change the previous tempo.
+static void EnsureMarkerAtMeasure(int measure, const std::vector<TempoPt>& tm)
+{
+    double t = MeasureStartTime(tm, measure);
+
+    int n = CountTempoTimeSigMarkers(nullptr);
+    for (int i = 0; i < n; ++i) {
+        double mt = 0.0, bp = 0.0, bpm = 0.0;
+        int mp = 0, num = 0, den = 0;
+        bool lin = false;
+        if (!GetTempoTimeSigMarker(nullptr, i, &mt, &mp, &bp, &bpm, &num, &den, &lin))
+            continue;
+        if (std::fabs(mt - t) < 1e-3) return;   // already there
+    }
+
+    int idx = 0;
+    for (int i = 0; i < (int)tm.size(); ++i) {
+        if (tm[i].measure <= measure) idx = i;
+        else break;
+    }
+
+    SetTempoTimeSigMarker(nullptr, -1, t, -1, -1.0, tm[idx].bpm,
+                          tm[idx].num, tm[idx].den, false);
+    LogMsg("EnsureMarkerAtMeasure: inserted a tempo marker");
+}
+
 static void BeginBarDrag(int measure)
 {
     std::vector<TempoPt> tm = GetTempoMap();
@@ -770,16 +801,22 @@ static void BeginBarDrag(int measure)
     A.sel_measure  = measure;
     ResetSnap();
 
+    A.dirty_undo = true;
+    Undo_BeginBlock();
+
+    // Guarantee a tempo marker on the dragged bar so the edit actually lands in
+    // the tempo map instead of silently stretching the previous segment.
+    EnsureMarkerAtMeasure(measure, tm);
+
     {
         char b[128];
         sprintf_s(b, "BeginBarDrag: measure=%d mode=%d", measure, A.mode);
         LogMsg(b);
     }
 
+    // snapshot notes AFTER the marker insert: that call does not move notes,
+    // but keep the ordering obvious.
     if (A.mode == MODE_NOTE) SnapshotNotes();
-
-    A.dirty_undo = true;
-    Undo_BeginBlock();
 }
 
 static void ApplyBarDrag(double target)
@@ -1129,6 +1166,16 @@ static double SnapTime(int x)
         int swingmode = 0;
         double swingamt = 0.0;
         GetSetProjectGrid(nullptr, false, &division, &swingmode, &swingamt);
+
+        static double lastDiv = -1.0;
+        if (std::fabs(division - lastDiv) > 1e-12) {
+            lastDiv = division;
+            char b[160];
+            sprintf_s(b, "grid: division=%.8f -> stepqn=%.8f swingmode=%d swingamt=%.4f",
+                      division, division * 4.0, swingmode, swingamt);
+            LogMsg(b);
+        }
+
         double stepQN = division * 4.0;
         if (stepQN > 1e-6) {
             double qn = TimeMap2_timeToQN(nullptr, t);
