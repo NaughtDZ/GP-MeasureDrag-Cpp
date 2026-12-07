@@ -185,6 +185,14 @@ struct NoteSnap {
 };
 static std::vector<NoteSnap> g_noteSnap;
 
+// Sticky snap state: once the dragged bar line locks onto something it stays
+// locked until the pointer moves far enough away, so the snap does not flicker
+// in and out under the cursor.
+static int         g_snapKind = 0;      // 0=none 1=note 2=marker 3=grid
+static double      g_snapT    = 0.0;
+static int         g_snapX    = -10000;
+static const char* g_snapWhat = "";
+
 static HINSTANCE g_hInst  = nullptr;
 static HWND      g_hwnd   = nullptr;
 static int       g_cmd_id = 0;
@@ -531,13 +539,16 @@ static void PaintPanel(HDC dc, int W, int H)
         int swingmode = 0;
         double swingamt = 0.0;
         GetSetProjectGrid(nullptr, false, &division, &swingmode, &swingamt);
-        if (division > 1e-6 && division < 4.0) {
+        // GetSetProjectGrid reports the division in WHOLE notes (0.25 = quarter
+        // note), while everything else here is in quarter notes.
+        double stepQN = division * 4.0;
+        if (stepQN > 1e-6 && stepQN < 16.0) {
             double q0 = TimeMap2_timeToQN(nullptr, A.t0);
             double q1 = TimeMap2_timeToQN(nullptr, A.t0 + A.span);
-            double startQ = std::floor(q0 / division) * division;
+            double startQ = std::floor(q0 / stepQN) * stepQN;
             int guard = 0;
-            for (double q = startQ; q <= q1 + division && guard < 20000;
-                 q += division, ++guard) {
+            for (double q = startQ; q <= q1 + stepQN && guard < 20000;
+                 q += stepQN, ++guard) {
                 double t = TimeMap2_QNToTime(nullptr, q);
                 int x = TimeToX(t);
                 if (x < 0 || x > W) continue;
@@ -660,7 +671,16 @@ static void PaintPanel(HDC dc, int W, int H)
     // ---------- drag preview ----------
     if (A.dragging_bar) {
         int x = TimeToX(A.drag_target);
-        LineC(dc, x, 0, x, trackBot, COL_BAR_HL, 3);
+        if (g_snapKind != 0) {
+            // locked onto something: bright green + a badge saying what
+            LineC(dc, x, RULER_TOP, x, trackBot, RGB(120, 255, 160), 3);
+            std::string badge = std::string("吸附 ") + g_snapWhat;
+            RECT bgr = { x + 6, RULER_TOP + 2, x + 106, RULER_TOP + 26 };
+            FillRectC(dc, bgr.left, bgr.top, bgr.right, bgr.bottom, RGB(20, 60, 35));
+            TextCStr(dc, x + 10, RULER_TOP + 5, badge, RGB(120, 255, 160), A.font_small);
+        } else {
+            LineC(dc, x, 0, x, trackBot, COL_BAR_HL, 3);
+        }
     }
 
     // ---------- edit cursor ----------
@@ -725,6 +745,7 @@ static void PaintPanel(HDC dc, int W, int H)
 static void   SnapshotNotes();
 static void   RestoreNotes();
 static double SnapTime(int x);
+static void   ResetSnap();
 
 // Re-anchor every tempo marker after `fromIdx` on its original QN, so that
 // changing the tempo of one segment does not shuffle the bars after it.
@@ -747,6 +768,7 @@ static void BeginBarDrag(int measure)
     A.drag_orig_t  = TimeMap2_QNToTime(nullptr, A.drag_qn);
     A.drag_target  = A.drag_orig_t;
     A.sel_measure  = measure;
+    ResetSnap();
 
     {
         char b[128];
@@ -802,6 +824,7 @@ static void ApplyBarDrag(double target)
 static void EndBarDrag()
 {
     A.dragging_bar = false;
+    ResetSnap();
 
     {
         char b[128];
@@ -1024,12 +1047,23 @@ static void RestoreNotes()
 // Priority: note head/tail (mode A only) > project marker > project grid.
 // Same order and the same 9 px tolerance as the Lua build.
 
+static void ResetSnap()
+{
+    g_snapKind = 0;
+    g_snapX = -10000;
+    g_snapWhat = "";
+}
+
 static double SnapTime(int x)
 {
+    // sticky: hold the previous lock while the pointer stays nearby
+    if (g_snapKind != 0 && std::abs(x - g_snapX) <= 8) return g_snapT;
+
     double t = XToTime(x);
     int vw = std::max(1, ViewW);
     double secPerPx = A.span / (double)vw;
-    double tolT = 9.0 * secPerPx;
+    double tolT = 12.0 * secPerPx;
+    g_snapKind = 0;
 
     // 1) note heads / tails
     if (A.mode == MODE_NOTE) {
@@ -1060,7 +1094,10 @@ static double SnapTime(int x)
                 }
             }
         }
-        if (found) return best;
+        if (found) {
+            g_snapKind = 1; g_snapT = best; g_snapX = x; g_snapWhat = "音符";
+            return best;
+        }
     }
 
     // 2) project markers / regions
@@ -1080,20 +1117,27 @@ static double SnapTime(int x)
             double d = std::fabs(pos - t);
             if (d < bd) { bd = d; best = pos; found = true; }
         }
-        if (found) return best;
+        if (found) {
+            g_snapKind = 2; g_snapT = best; g_snapX = x; g_snapWhat = "标记";
+            return best;
+        }
     }
 
-    // 3) project grid
+    // 3) project grid  (GetSetProjectGrid reports whole notes: 0.25 = quarter)
     {
         double division = 0.0;
         int swingmode = 0;
         double swingamt = 0.0;
         GetSetProjectGrid(nullptr, false, &division, &swingmode, &swingamt);
-        if (division > 0.0) {
+        double stepQN = division * 4.0;
+        if (stepQN > 1e-6) {
             double qn = TimeMap2_timeToQN(nullptr, t);
-            double snappedQN = std::floor(qn / division + 0.5) * division;
+            double snappedQN = std::floor(qn / stepQN + 0.5) * stepQN;
             double st = TimeMap2_QNToTime(nullptr, snappedQN);
-            if (std::fabs(st - t) < tolT) return st;
+            if (std::fabs(st - t) < tolT) {
+                g_snapKind = 3; g_snapT = st; g_snapX = x; g_snapWhat = "网格";
+                return st;
+            }
         }
     }
 
