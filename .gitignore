@@ -1,0 +1,7 @@
+build/
+reaper-sdk-main/
+sdk.zip
+*.obj
+*.exp
+*.lib
+__pycache__/
