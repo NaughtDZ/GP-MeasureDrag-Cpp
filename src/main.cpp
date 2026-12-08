@@ -1106,7 +1106,10 @@ static bool RestoreTakeFast(MediaItem_Take* take)
 
         if (firstOn > 0 && havePpq && firstPpq > 1e-9) {
             double r = (double)firstOn / firstPpq;
-            if (r > 1.0 && r < 100000.0) TPQ = r;
+            // r == 1.0 is a legitimate answer: MIDI_GetNote's PPQ and the
+            // event-buffer ticks turn out to be the same unit. Requiring r > 1
+            // rejected exactly that case.
+            if (r > 0.1 && r < 100000.0) TPQ = r;
         }
 
         char b[192];
