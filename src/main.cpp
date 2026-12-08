@@ -1238,31 +1238,31 @@ static void RestoreNotes()
             takes.push_back(tk);
     }
 
-    int fastOk = 0, slowOk = 0, failed = 0;
-    for (size_t i = 0; i < takes.size(); ++i) {
-        MediaItem_Take* tk = takes[i];
-        if (RestoreTakeFast(tk)) { ++fastOk; continue; }
-
-        // fallback: the old per-note rewrite
-        LogMsg("RestoreNotes: fast path bailed out, falling back to MIDI_SetNote");
-        bool any = false;
-        for (size_t k = 0; k < g_noteSnap.size(); ++k) {
-            NoteSnap& ns = g_noteSnap[k];
-            if (ns.take != tk) continue;
-            double sp = MIDI_GetPPQPosFromProjTime(tk, ns.startSec);
-            double ep = MIDI_GetPPQPosFromProjTime(tk, ns.endSec);
-            bool nosort = true;
-            if (!MIDI_SetNote(tk, ns.idx, nullptr, nullptr, &sp, &ep,
-                              nullptr, nullptr, nullptr, &nosort)) ++failed;
-            any = true;
+    // Precision over speed: MIDI_SetAllEvts works in whole ticks, and rounding
+    // double PPQ to an integer tick loses up to half a tick. At a 0.05 s
+    // viewport that is around 8 px, which is exactly the misalignment that the
+    // Lua build never had (it has always used MIDI_SetNote with a double PPQ).
+    int written = 0, failed = 0;
+    for (size_t i = 0; i < g_noteSnap.size(); ++i) {
+        NoteSnap& ns = g_noteSnap[i];
+        if (!ns.take) { ++failed; continue; }
+        double sp = MIDI_GetPPQPosFromProjTime(ns.take, ns.startSec);
+        double ep = MIDI_GetPPQPosFromProjTime(ns.take, ns.endSec);
+        if (ep <= sp) ep = sp + 0.001;
+        bool nosort = true;
+        if (MIDI_SetNote(ns.take, ns.idx, nullptr, nullptr, &sp, &ep,
+                         nullptr, nullptr, nullptr, &nosort)) {
+            ++written;
+        } else {
+            ++failed;
         }
-        if (any) { MIDI_Sort(tk); ++slowOk; }
     }
+    for (size_t i = 0; i < takes.size(); ++i) MIDI_Sort(takes[i]);
 
     {
-        char b[256];
-        sprintf_s(b, "RestoreNotes: takes=%d fast=%d fallback=%d failed=%d",
-                  (int)takes.size(), fastOk, slowOk, failed);
+        char b[192];
+        sprintf_s(b, "RestoreNotes: takes=%d written=%d failed=%d",
+                  (int)takes.size(), written, failed);
         LogMsg(b);
     }
     g_noteSnap.clear();
