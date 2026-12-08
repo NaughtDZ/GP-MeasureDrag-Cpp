@@ -1365,47 +1365,13 @@ static double SnapTime(int x)
         }
     }
 
-    // 2) project markers / regions
-    {
-        int nmarks = 0, nregions = 0;
-        CountProjectMarkers(nullptr, &nmarks, &nregions);
-        int total = nmarks + nregions;
-        double best = t, bd = tolT;
-        bool found = false;
-        for (int i = 0; i < total; ++i) {
-            bool isrgn = false;
-            double pos = 0.0, rgnend = 0.0;
-            const char* name = nullptr;
-            int idxnum = 0;
-            if (EnumProjectMarkers2(nullptr, i, &isrgn, &pos, &rgnend, &name, &idxnum) <= 0)
-                continue;
-            if (pos < A.t0 || pos > A.t0 + A.span) continue;   // on-screen only
-            double d = std::fabs(pos - t);
-            if (d < bd) { bd = d; best = pos; found = true; }
-        }
-        if (found) {
-            g_snapKind = 2; g_snapT = best; g_snapX = x; g_snapWhat = "标记";
-            return best;
-        }
-    }
+    // TEMPORARY BUILD: note heads/tails ONLY.
+    // Grid and marker snapping are disabled on purpose so that "snapping to
+    // something that is not visible" cannot happen at all. Restore the other
+    // two branches once note snapping is confirmed correct.
 
-    // 3) project grid — same formulation as the Lua build, which is known to
-    // line up with the arrange grid: division is used directly as the QN step.
-    {
-        double division = 0.0;
-        int swingmode = 0;
-        double swingamt = 0.0;
-        GetSetProjectGrid(nullptr, false, &division, &swingmode, &swingamt);
-        if (division > 1e-6) {
-            double qn = TimeMap2_timeToQN(nullptr, t);
-            double sq = std::floor(qn / division + 0.5) * division;
-            double st = TimeMap2_QNToTime(nullptr, sq);
-            if (std::fabs(st - t) < tolT) {
-                g_snapKind = 3; g_snapT = st; g_snapX = x; g_snapWhat = "网格";
-                return st;
-            }
-        }
-    }
+    // 2) project markers / regions -- DISABLED
+    // 3) project grid -- DISABLED
 
     return t;
 }
