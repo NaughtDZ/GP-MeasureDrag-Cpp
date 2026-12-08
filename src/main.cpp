@@ -1354,6 +1354,12 @@ static double SnapTime(int x)
         }
 
         if (found) {
+            if (g_snapKind != 1) {
+                char b[192];
+                sprintf_s(b, "  snap: NOTE t=%.6f -> %.6f d=%.6f tolT=%.6f",
+                          t, best, best - t, tolT);
+                LogMsg(b);
+            }
             g_snapKind = 1; g_snapT = best; g_snapX = x; g_snapWhat = "音符";
             return best;
         }
