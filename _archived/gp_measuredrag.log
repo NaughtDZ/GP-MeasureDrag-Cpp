@@ -1,0 +1,185 @@
+panel action id = 53001
+OK: GP-MeasureDrag loaded
+view t0=17.6903 span=17.6607  tempoMarkers=10  measureAt(0)=1
+  marker 0: t=0.0000 bpm=88.467 4/4 measure=1 qn=0.0000
+  marker 1: t=2.7129 bpm=90.476 4/4 measure=2 qn=4.0000
+  marker 2: t=5.3655 bpm=88.279 4/4 measure=3 qn=8.0000
+  marker 3: t=8.0842 bpm=89.824 4/4 measure=4 qn=12.0000
+  marker 4: t=10.7561 bpm=87.926 4/4 measure=5 qn=16.0000
+  marker 5: t=13.4856 bpm=89.016 4/4 measure=6 qn=20.0000
+  marker 6: t=16.1818 bpm=87.709 4/4 measure=7 qn=24.0000
+  marker 7: t=18.9181 bpm=87.560 4/4 measure=8 qn=28.0000
+  bar 1 -> t=0.0000
+  bar 2 -> t=2.7129
+  bar 3 -> t=5.3655
+  bar 4 -> t=8.0842
+  bar 5 -> t=10.7561
+--- window tree dump ---
+mainHWND=000000000087062C cls='REAPERwnd'
+  HWND=00000000002F081A cls='REAPERVirtWndDlgHost' rect=(0,1570,3840,1693) vis=1 en=1
+    HWND=0000000000210830 cls='REAPERstatusdisp' rect=(322,1580,847,1643) vis=1 en=1
+  HWND=0000000000210830 cls='REAPERstatusdisp' rect=(322,1580,847,1643) vis=1 en=1
+  HWND=0000000000170190 cls='REAPERTrackListWindow' rect=(856,240,3839,1568) vis=1 en=1
+  HWND=000000000056081E cls='REAPERTimeDisplay' rect=(856,65,3839,240) vis=1 en=1
+  HWND=000000000017070E cls='Static' rect=(2,1544,848,1568) vis=1 en=1
+  HWND=0000000000210842 cls='REAPERTCPDisplay' rect=(2,240,848,1542) vis=1 en=1
+  HWND=00000000001F03EE cls='REAPERRulerHeader' rect=(848,66,848,237) vis=0 en=1
+  HWND=0000000000280844 cls='#32770' rect=(0,1693,3840,2088) vis=1 en=1
+    HWND=0000000001280922 cls='#32770' rect=(546,2208,1421,2469) vis=0 en=1
+      HWND=0000000000D709FC cls='REAPERvkbctl' rect=(551,2208,1395,2368) vis=0 en=1
+      HWND=0000000000120866 cls='Button' rect=(555,2379,816,2404) vis=0 en=1
+      HWND=00000000001608E8 cls='Button' rect=(825,2379,1113,2404) vis=0 en=1
+      HWND=0000000000220906 cls='Static' rect=(1021,2378,1129,2398) vis=0 en=1
+      HWND=0000000000190868 cls='Edit' rect=(1138,2374,1201,2404) vis=0 en=1
+      HWND=00000000001C0B38 cls='Static' rect=(1210,2378,1318,2398) vis=0 en=1
+      HWND=00000000004C009C cls='ComboBox' rect=(1327,2374,1390,2402) vis=0 en=1
+    HWND=0000000000D709FC cls='REAPERvkbctl' rect=(551,2208,1395,2368) vis=0 en=1
+    HWND=0000000000120866 cls='Button' rect=(555,2379,816,2404) vis=0 en=1
+    HWND=00000000001608E8 cls='Button' rect=(825,2379,1113,2404) vis=0 en=1
+    HWND=0000000000220906 cls='Static' rect=(1021,2378,1129,2398) vis=0 en=1
+    HWND=0000000000190868 cls='Edit' rect=(1138,2374,1201,2404) vis=0 en=1
+    HWND=00000000001C0B38 cls='Static' rect=(1210,2378,1318,2398) vis=0 en=1
+    HWND=00000000004C009C cls='ComboBox' rect=(1327,2374,1390,2402) vis=0 en=1
+    HWND=00000000003703C2 cls='#32770' rect=(0,1698,3840,2066) vis=1 en=1
+      HWND=00000000001B0854 cls='REAPERMCPDisplay' rect=(0,1698,303,2066) vis=1 en=1
+      HWND=0000000000210858 cls='REAPERMCPDisplay' rect=(303,1698,3840,2066) vis=1 en=1
+    HWND=00000000001B0854 cls='REAPERMCPDisplay' rect=(0,1698,303,2066) vis=1 en=1
+    HWND=0000000000210858 cls='REAPERMCPDisplay' rect=(303,1698,3840,2066) vis=1 en=1
+    HWND=000000000025081C cls='WDLTabCtrl' rect=(0,2066,3840,2088) vis=1 en=1
+  HWND=0000000001280922 cls='#32770' rect=(546,2208,1421,2469) vis=0 en=1
+    HWND=0000000000D709FC cls='REAPERvkbctl' rect=(551,2208,1395,2368) vis=0 en=1
+    HWND=0000000000120866 cls='Button' rect=(555,2379,816,2404) vis=0 en=1
+    HWND=00000000001608E8 cls='Button' rect=(825,2379,1113,2404) vis=0 en=1
+    HWND=0000000000220906 cls='Static' rect=(1021,2378,1129,2398) vis=0 en=1
+    HWND=0000000000190868 cls='Edit' rect=(1138,2374,1201,2404) vis=0 en=1
+    HWND=00000000001C0B38 cls='Static' rect=(1210,2378,1318,2398) vis=0 en=1
+    HWND=00000000004C009C cls='ComboBox' rect=(1327,2374,1390,2402) vis=0 en=1
+  HWND=0000000000D709FC cls='REAPERvkbctl' rect=(551,2208,1395,2368) vis=0 en=1
+  HWND=0000000000120866 cls='Button' rect=(555,2379,816,2404) vis=0 en=1
+  HWND=00000000001608E8 cls='Button' rect=(825,2379,1113,2404) vis=0 en=1
+  HWND=0000000000220906 cls='Static' rect=(1021,2378,1129,2398) vis=0 en=1
+  HWND=0000000000190868 cls='Edit' rect=(1138,2374,1201,2404) vis=0 en=1
+  HWND=00000000001C0B38 cls='Static' rect=(1210,2378,1318,2398) vis=0 en=1
+  HWND=00000000004C009C cls='ComboBox' rect=(1327,2374,1390,2402) vis=0 en=1
+  HWND=00000000003703C2 cls='#32770' rect=(0,1698,3840,2066) vis=1 en=1
+    HWND=00000000001B0854 cls='REAPERMCPDisplay' rect=(0,1698,303,2066) vis=1 en=1
+    HWND=0000000000210858 cls='REAPERMCPDisplay' rect=(303,1698,3840,2066) vis=1 en=1
+  HWND=00000000001B0854 cls='REAPERMCPDisplay' rect=(0,1698,303,2066) vis=1 en=1
+  HWND=0000000000210858 cls='REAPERMCPDisplay' rect=(303,1698,3840,2066) vis=1 en=1
+  HWND=000000000025081C cls='WDLTabCtrl' rect=(0,2066,3840,2088) vis=1 en=1
+  HWND=00000000001C0872 cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=0000000000340046 cls='#32770' rect=(102,208,459,304) vis=0 en=1
+    HWND=00000000006D0B42 cls='#32770' rect=(102,208,459,304) vis=0 en=1
+    HWND=0000000000290896 cls='#32770' rect=(102,208,459,304) vis=0 en=1
+    HWND=00000000002B087A cls='#32770' rect=(0,69,635,77) vis=0 en=1
+    HWND=0000000000220B98 cls='#32770' rect=(102,208,459,304) vis=0 en=1
+    HWND=00000000001F0822 cls='#32770' rect=(0,69,635,77) vis=0 en=1
+    HWND=00000000001F0832 cls='WDLTabCtrl' rect=(0,77,635,99) vis=0 en=1
+  HWND=0000000000340046 cls='#32770' rect=(102,208,459,304) vis=0 en=1
+  HWND=00000000006D0B42 cls='#32770' rect=(102,208,459,304) vis=0 en=1
+  HWND=0000000000290896 cls='#32770' rect=(102,208,459,304) vis=0 en=1
+  HWND=00000000002B087A cls='#32770' rect=(0,69,635,77) vis=0 en=1
+  HWND=0000000000220B98 cls='#32770' rect=(102,208,459,304) vis=0 en=1
+  HWND=00000000001F0822 cls='#32770' rect=(0,69,635,77) vis=0 en=1
+  HWND=00000000001F0832 cls='WDLTabCtrl' rect=(0,77,635,99) vis=0 en=1
+  HWND=0000000000E404F0 cls='REAPERVirtWndDlgHost' rect=(2,66,848,235) vis=1 en=1
+  HWND=000000000080088C cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=000000000037052A cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=000000000037052A cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000003D0890 cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=00000000007F08A0 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000007F08A0 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000005C08A2 cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=00000000004308A4 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000004308A4 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000005508AA cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=00000000001608B0 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000001608B0 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000001C08B8 cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=0000000000220852 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=0000000000220852 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000001D08BA cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=00000000003408C2 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000003408C2 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000003808C6 cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=00000000003F08C8 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000003F08C8 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=000000000057049C cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=0000000000620888 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=0000000000620888 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=000000000020088A cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=00000000001708D2 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000001708D2 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=0000000000FB08D4 cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=0000000000BA0916 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=0000000000BA0916 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=0000000000BC0918 cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=000000000163091C cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=000000000163091C cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=0000000000670A4A cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=00000000006F0A4E cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000006F0A4E cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000004F08D8 cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=00000000003408DE cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000003408DE cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000001E053E cls='#32770' rect=(0,64,635,99) vis=0 en=1
+    HWND=00000000004B0846 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+  HWND=00000000004B0846 cls='WDLTabCtrl' rect=(0,77,635,100) vis=0 en=1
+--- end window tree ---
+EnsureMarkerAtMeasure: inserted a tempo marker
+BeginBarDrag: measure=12 mode=0 seg=9 segT=27.2619 qnDist=4.000 bpmSeg=91.932 after=0
+SnapshotNotes: captured 2790 notes on 2 tracks
+  snap: NOTE t=29.807304 -> 29.806885 d=-0.000419 tolT=0.000495
+  snap: NOTE t=29.806685 -> 29.806885 d=0.000200 tolT=0.000495
+  snap: NOTE t=29.806767 -> 29.806885 d=0.000118 tolT=0.000495
+  snap: NOTE t=29.807304 -> 29.806885 d=-0.000419 tolT=0.000495
+  snap: NOTE t=29.807139 -> 29.806885 d=-0.000254 tolT=0.000495
+  snap: NOTE t=29.806685 -> 29.806885 d=0.000200 tolT=0.000495
+EndBarDrag: mode=0
+  note[0] want=-0.001717 got=-0.001717 delta=+0.000 ms ppq=132.000000
+  note[1] want=0.352315 got=0.352315 delta=+0.000 ms ppq=393.000000
+  note[2] want=0.684644 got=0.684644 delta=+0.000 ms ppq=638.000000
+RestoreNotes: takes=1 written=2790 failed=0
+RestoreNotes took 835.0 ms
+EndBarDrag: measure=12 target=29.806885 actual=29.806885 delta=+0.000 ms
+BeginBarDrag: measure=12 mode=0 seg=9 segT=27.2619 qnDist=4.000 bpmSeg=94.302 after=0
+SnapshotNotes: captured 2790 notes on 2 tracks
+  snap: NOTE t=29.806571 -> 29.806546 d=-0.000025 tolT=0.000216
+  snap: NOTE t=29.806409 -> 29.806546 d=0.000137 tolT=0.000216
+EndBarDrag: mode=0
+  note[0] want=-0.001717 got=-0.001717 delta=+0.000 ms ppq=132.000000
+  note[1] want=0.352315 got=0.352315 delta=+0.000 ms ppq=393.000000
+  note[2] want=0.684644 got=0.684644 delta=+0.000 ms ppq=638.000000
+RestoreNotes: takes=1 written=2790 failed=0
+RestoreNotes took 640.8 ms
+EndBarDrag: measure=12 target=29.806546 actual=29.806546 delta=+0.000 ms
+BeginBarDrag: measure=12 mode=0 seg=9 segT=27.2619 qnDist=4.000 bpmSeg=94.315 after=0
+SnapshotNotes: captured 2790 notes on 2 tracks
+  snap: NOTE t=29.806247 -> 29.806208 d=-0.000039 tolT=0.000216
+  snap: NOTE t=29.806085 -> 29.806208 d=0.000123 tolT=0.000216
+EndBarDrag: mode=0
+  note[0] want=-0.001717 got=-0.001717 delta=+0.000 ms ppq=132.000000
+  note[1] want=0.352315 got=0.352315 delta=+0.000 ms ppq=393.000000
+  note[2] want=0.684644 got=0.684644 delta=+0.000 ms ppq=638.000000
+RestoreNotes: takes=1 written=2790 failed=0
+RestoreNotes took 635.3 ms
+EndBarDrag: measure=12 target=29.805544 actual=29.805544 delta=+0.000 ms
+BeginBarDrag: measure=12 mode=0 seg=9 segT=27.2619 qnDist=4.000 bpmSeg=94.352 after=0
+SnapshotNotes: captured 2790 notes on 2 tracks
+  snap: NOTE t=29.805040 -> 29.805206 d=0.000166 tolT=0.000216
+EndBarDrag: mode=0
+  note[0] want=-0.001717 got=-0.001717 delta=+0.000 ms ppq=132.000000
+  note[1] want=0.352315 got=0.352315 delta=+0.000 ms ppq=393.000000
+  note[2] want=0.684644 got=0.684644 delta=+0.000 ms ppq=638.000000
+RestoreNotes: takes=1 written=2790 failed=0
+RestoreNotes took 636.6 ms
+EndBarDrag: measure=12 target=29.803382 actual=29.803382 delta=+0.000 ms
+BeginBarDrag: measure=12 mode=0 seg=9 segT=27.2619 qnDist=4.000 bpmSeg=94.432 after=0
+SnapshotNotes: captured 2790 notes on 2 tracks
+EndBarDrag: mode=0
+  note[0] want=-0.001717 got=-0.001717 delta=+0.000 ms ppq=132.000000
+  note[1] want=0.352315 got=0.352315 delta=+0.000 ms ppq=393.000000
+  note[2] want=0.684644 got=0.684644 delta=+0.000 ms ppq=638.000000
+RestoreNotes: takes=1 written=2790 failed=0
+RestoreNotes took 634.1 ms
+EndBarDrag: measure=12 target=29.804013 actual=29.804013 delta=+0.000 ms

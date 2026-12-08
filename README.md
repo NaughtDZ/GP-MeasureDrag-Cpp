@@ -1,81 +1,69 @@
-# GP-MeasureDrag-Cpp
+# GP-MeasureDrag-Cpp（已归档）
 
-REAPER C++ 扩展版 **GP-MeasureDrag** —— 拖动小节线改拍速，目标是把 Lua 版做成真正嵌入 arrange 的原生扩展。
+> **状态：实验性，已归档，不再维护。**
+> 实际使用的版本是 Lua 版：<https://github.com/NaughtDZ/GP-MeasureDrag>
 
-## 当前状态
+## 为什么归档
 
-**骨架阶段**：DLL 能加载、能注册 action、能弹窗。
+这个仓库的目标是把 Lua 版的能力做成原生 C++ 扩展（可停靠窗口、arrange overlay）。
+工程骨架、动作注册、原生面板、拖动改拍速、双模式、批量 MIDI 写回都跑通了，
+但**始终无法复现 Lua 版的音符对齐精度**，最终放弃。
 
-- ✅ C++ 扩展工程（MSVC）
-- ✅ `REAPER_PLUGIN_ENTRY` 加载
-- ✅ 注册 Action：`GP: Toggle MeasureDrag`
-- ⏳ 原生面板窗口
-- ⏳ arrange 时间轴 overlay
-- ⏳ 拖动小节线实时改 tempo
+## 已解决的技术问题（记录下来备查）
+
+调试过程中踩到的坑，都是实测确认过的：
+
+| 问题 | 结论 |
+|---|---|
+| `Error: init failed` | `REAPERAPI_LoadAPI` **返回 0 才是成功**（返回未解析函数数）。写成 `if (!REAPERAPI_LoadAPI(...))` 会把成功当成失败。 |
+| 插件根本不被加载 | DLL 文件名必须以 `reaper_` 开头；导出符号必须叫 `ReaperPluginEntry`。 |
+| 小节号整体错一位 | `GetTempoTimeSigMarker` 的 `measureposOut` 是 **0-based**。改用 `TimeMap2_timeToBeats` 从时间反查小节号更稳妥。 |
+| 缩放时画面拖影 | 窗口类必须带 `CS_HREDRAW \| CS_VREDRAW`，并处理 `WM_SIZE` 全量重绘。 |
+| 拖动后第 13 小节飞到片段末尾 | `EnsureMarkerAtMeasure` 在拖拽点插入 marker 后，「前一段」的查找必须用 `measure < m`（严格小于），否则会选中自己，段长度变 0，解出的 BPM 被 clamp 到 1.0。 |
+| `MIDI_GetAllEvts` 读不到数据 | **NeedBig 参数传 `nullptr` 不会回填 `sz`**。必须先给一块真实缓冲区，返回 false 时 `sz` 才是所需大小。 |
+| 批量写回匹配不上音符 | 缓冲布局确实是 `{int offset, char flag, int msglen, msg[]}`；且 `MIDI_GetNote` 的 PPQ 与缓冲里的 tick **同单位**（比例 = 1.0，不假设 1/960 QN）。 |
+| 网格吸附吸到看不见的线 | `SnapToGrid` 会返回非配置网格的点；`GetSetProjectGrid` 的 `division` 单位是全音符（0.25 = 四分音符），直接用还是乘 4 需实测确认。 |
+
+## 未解决的关键差异：音符对齐精度
+
+Lua 版能精确对齐，C++ 版不行。已排除的因素：
+
+- 小节线落点误差：`target == actual`，**0.000 ms**
+- 音符写回位置误差：`want == got`，**0.000 ms**
+- PPQ 无小数，无 tick 量化损失
+
+即**数据层三个环节的误差全为 0**，但主界面观察仍有偏移。
+推测问题在**吸附目标的选择**（吸到了音符尾而非头，或吸到了非预期目标），
+但未能在归档前定位。
+
+## 性能数据（仅供记录）
+
+| 写回方式 | 2790 音符耗时 | 精度 |
+|---|---|---|
+| 逐音符 `MIDI_SetNote` | 约 640–830 ms | 精确（double PPQ） |
+| 批量 `MIDI_SetAllEvts` | **3.7 ms** | 受 tick 量化限制 |
+
+批量路径快 200 倍以上，但如果追求完全精确，仍需逐音符写回。
 
 ## 构建
-
-需要 **Visual Studio**（带 MSVC）和 **Windows SDK**。
 
 ```bat
 build.bat
 ```
 
-产物：`build\reaper_gp_measuredrag.dll`
+需要 Visual Studio（MSVC）和 Windows SDK。`/utf-8` 必须，源码含中文。
 
-脚本会自动调用 `vcvars64.bat`，编译参数：
+产物：`build\reaper_gp_measuredrag.dll`，复制到 `%APPDATA%\REAPER\UserPlugins\`。
 
-```
-cl /LD /EHsc /O2 /std:c++17 /utf-8 /I sdk src\main.cpp /link /OUT:build\reaper_gp_measuredrag.dll user32.lib
-```
-
-> `/utf-8` 是必须的：源码里有中文提示，不加的话 MSVC 会按 GBK 解析报错。
-
-## 安装
-
-把 `build\reaper_gp_measuredrag.dll` 复制到：
+## 目录
 
 ```
-%APPDATA%\REAPER\UserPlugins\
+src/main.cpp          全部实现（约 1900 行）
+sdk/                  REAPER 扩展 SDK 头文件
+build.bat             MSVC 构建脚本
+_archived/            归档时留下的 DLL 与调试日志
 ```
 
-启动 REAPER，在 Action List 里搜索：
-
-```
-GP: Toggle MeasureDrag
-```
-
-绑定快捷键或放到工具栏即可。
-
-## 目录结构
-
-```
-GP-MeasureDrag-Cpp/
-├── src/
-│   └── main.cpp          # 扩展入口
-├── sdk/                  # REAPER SDK 头文件
-│   ├── reaper_plugin.h
-│   └── reaper_plugin_functions.h
-├── build.bat             # 编译脚本
-├── build/                # 产物（不入库）
-└── README.md
-```
-
-## SDK
-
-来自 [justinfrankel/reaper-sdk](https://github.com/justinfrankel/reaper-sdk)（官方 C/C++ 扩展 mini-SDK）。
-
-## 与 Lua 版的关系
-
-Lua 版仍然可用，仓库在 [NaughtDZ/GP-MeasureDrag](https://github.com/NaughtDZ/GP-MeasureDrag)。
-
-C++ 版要解决 Lua 版做不到的事：
-
-- 真正画在 arrange 时间轴条里（overlay）
-- 拖动时不受 `defer` 帧率限制
-- 直接 hook 鼠标、原生绘制
-
-## License
+## 许可
 
 MIT
-
