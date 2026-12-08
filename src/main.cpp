@@ -1294,35 +1294,53 @@ static double SnapTime(int x)
     if (A.mode == MODE_NOTE) {
         double best = t, bd = tolT;
         bool found = false;
-        MediaTrack* tr = DisplayTrack();
-        if (tr) {
-            int nitems = CountTrackMediaItems(tr);
-            for (int i = 0; i < nitems; ++i) {
-                MediaItem* it = GetTrackMediaItem(tr, i);
-                MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
-                if (!tk) continue;
-                int notes = 0, cc = 0, sysex = 0;
-                if (!MIDI_CountEvts(tk, &notes, &cc, &sysex)) continue;
-                for (int k = 0; k < notes; ++k) {
-                    bool s = false, mu = false;
-                    double sp = 0.0, ep = 0.0;
-                    int ch = 0, pitch = 0, vel = 0;
-                    if (!MIDI_GetNote(tk, k, &s, &mu, &sp, &ep, &ch, &pitch, &vel)) continue;
-                    double cand[2] = {
-                        MIDI_GetProjTimeFromPPQPos(tk, sp),
-                        MIDI_GetProjTimeFromPPQPos(tk, ep)
-                    };
-                    for (int q = 0; q < 2; ++q) {
-                        // only snap to targets that are actually on screen: a
-                        // note tail beyond the right edge looks like snapping
-                        // to nothing at all
-                        if (cand[q] < A.t0 || cand[q] > A.t0 + A.span) continue;
-                        double d = std::fabs(cand[q] - t);
-                        if (d < bd) { bd = d; best = cand[q]; found = true; }
+
+        if (A.dragging_bar && !g_noteSnap.empty()) {
+            // During a drag the live tempo already moved every note, so the
+            // snapshot holds the only positions that matter: they are exactly
+            // what RestoreNotes will write back on mouse-up. Snapping to the
+            // live positions made the bar land somewhere the notes no longer
+            // were (always slightly late, hence the note looked shifted left).
+            MediaTrack* tr = DisplayTrack();
+            for (size_t i = 0; i < g_noteSnap.size(); ++i) {
+                const NoteSnap& ns = g_noteSnap[i];
+                if (ns.track != tr) continue;
+                double cand[2] = { ns.startSec, ns.endSec };
+                for (int q = 0; q < 2; ++q) {
+                    if (cand[q] < A.t0 || cand[q] > A.t0 + A.span) continue;
+                    double d = std::fabs(cand[q] - t);
+                    if (d < bd) { bd = d; best = cand[q]; found = true; }
+                }
+            }
+        } else {
+            MediaTrack* tr = DisplayTrack();
+            if (tr) {
+                int nitems = CountTrackMediaItems(tr);
+                for (int i = 0; i < nitems; ++i) {
+                    MediaItem* it = GetTrackMediaItem(tr, i);
+                    MediaItem_Take* tk = it ? GetActiveTake(it) : nullptr;
+                    if (!tk) continue;
+                    int notes = 0, cc = 0, sysex = 0;
+                    if (!MIDI_CountEvts(tk, &notes, &cc, &sysex)) continue;
+                    for (int k = 0; k < notes; ++k) {
+                        bool s = false, mu = false;
+                        double sp = 0.0, ep = 0.0;
+                        int ch = 0, pitch = 0, vel = 0;
+                        if (!MIDI_GetNote(tk, k, &s, &mu, &sp, &ep, &ch, &pitch, &vel)) continue;
+                        double cand[2] = {
+                            MIDI_GetProjTimeFromPPQPos(tk, sp),
+                            MIDI_GetProjTimeFromPPQPos(tk, ep)
+                        };
+                        for (int q = 0; q < 2; ++q) {
+                            if (cand[q] < A.t0 || cand[q] > A.t0 + A.span) continue;
+                            double d = std::fabs(cand[q] - t);
+                            if (d < bd) { bd = d; best = cand[q]; found = true; }
+                        }
                     }
                 }
             }
         }
+
         if (found) {
             g_snapKind = 1; g_snapT = best; g_snapX = x; g_snapWhat = "音符";
             return best;
