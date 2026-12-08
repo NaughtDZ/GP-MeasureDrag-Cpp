@@ -950,6 +950,19 @@ static void EndBarDrag()
     // panel would keep showing the mid-drag frame until the next mouse move.
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, TRUE);
 
+    // How far did the bar line actually land from the snap target? At a
+    // 0.05 s viewport one millisecond is ~25 px, so this number is the thing
+    // that shows up as "the note no longer lines up".
+    {
+        std::vector<TempoPt> tm = GetTempoMap();
+        double actual = MeasureStartTime(tm, A.drag_measure);
+        char b[256];
+        sprintf_s(b, "EndBarDrag: measure=%d target=%.6f actual=%.6f delta=%+.3f ms",
+                  A.drag_measure, A.drag_target, actual,
+                  (actual - A.drag_target) * 1000.0);
+        LogMsg(b);
+    }
+
     if (A.dirty_undo) {
         A.dirty_undo = false;
         Undo_EndBlock(A.mode == MODE_NOTE
@@ -1300,6 +1313,10 @@ static double SnapTime(int x)
                         MIDI_GetProjTimeFromPPQPos(tk, ep)
                     };
                     for (int q = 0; q < 2; ++q) {
+                        // only snap to targets that are actually on screen: a
+                        // note tail beyond the right edge looks like snapping
+                        // to nothing at all
+                        if (cand[q] < A.t0 || cand[q] > A.t0 + A.span) continue;
                         double d = std::fabs(cand[q] - t);
                         if (d < bd) { bd = d; best = cand[q]; found = true; }
                     }
@@ -1326,6 +1343,7 @@ static double SnapTime(int x)
             int idxnum = 0;
             if (EnumProjectMarkers2(nullptr, i, &isrgn, &pos, &rgnend, &name, &idxnum) <= 0)
                 continue;
+            if (pos < A.t0 || pos > A.t0 + A.span) continue;   // on-screen only
             double d = std::fabs(pos - t);
             if (d < bd) { bd = d; best = pos; found = true; }
         }
