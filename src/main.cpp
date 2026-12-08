@@ -1243,6 +1243,7 @@ static void RestoreNotes()
     // viewport that is around 8 px, which is exactly the misalignment that the
     // Lua build never had (it has always used MIDI_SetNote with a double PPQ).
     int written = 0, failed = 0;
+    int probed = 0;
     for (size_t i = 0; i < g_noteSnap.size(); ++i) {
         NoteSnap& ns = g_noteSnap[i];
         if (!ns.take) { ++failed; continue; }
@@ -1250,9 +1251,20 @@ static void RestoreNotes()
         double ep = MIDI_GetPPQPosFromProjTime(ns.take, ns.endSec);
         if (ep <= sp) ep = sp + 0.001;
         bool nosort = true;
-        if (MIDI_SetNote(ns.take, ns.idx, nullptr, nullptr, &sp, &ep,
-                         nullptr, nullptr, nullptr, &nosort)) {
+        bool ok = MIDI_SetNote(ns.take, ns.idx, nullptr, nullptr, &sp, &ep,
+                               nullptr, nullptr, nullptr, &nosort);
+        if (ok) {
             ++written;
+            if (probed < 3) {
+                // did the note actually land where the snapshot said it was?
+                double back = MIDI_GetProjTimeFromPPQPos(ns.take, sp);
+                char b[256];
+                sprintf_s(b, "  note[%d] want=%.6f got=%.6f delta=%+.3f ms ppq=%.6f",
+                          probed, ns.startSec, back,
+                          (back - ns.startSec) * 1000.0, sp);
+                LogMsg(b);
+                ++probed;
+            }
         } else {
             ++failed;
         }
